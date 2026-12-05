@@ -1,5 +1,6 @@
 import type { Experience } from "@prisma/client";
 import { prisma } from "../../lib/db.js";
+import { cacheService } from "../../utils/cache.js";
 import { Error404 } from "../../utils/http-error.js";
 import { omitUndefined } from "../../utils/prisma-helpers.js";
 import type {
@@ -44,6 +45,7 @@ export const experiencesService = {
     const created = await prisma.experience.create({
       data: omitUndefined(payload),
     });
+    await cacheService.delByPrefix("portfolio:");
     return formatExperience(created);
   },
 
@@ -60,6 +62,7 @@ export const experiencesService = {
       where: { id },
       data: omitUndefined(payload),
     });
+    await cacheService.delByPrefix("portfolio:");
     return formatExperience(updated);
   },
 
@@ -70,6 +73,7 @@ export const experiencesService = {
     }
 
     const deleted = await prisma.experience.delete({ where: { id } });
+    await cacheService.delByPrefix("portfolio:");
     return formatExperience(deleted);
   },
 };

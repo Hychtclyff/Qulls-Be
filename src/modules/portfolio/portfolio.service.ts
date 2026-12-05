@@ -4,6 +4,26 @@ import { Error404 } from "../../utils/http-error.js";
 import { formatProject } from "../projects/projects.service.js";
 import type { PortfolioSummaryDTO } from "./portfolio.type.js";
 
+function parsePeriodScore(period: string | null | undefined): number {
+  if (!period) return 0;
+  const years = [...period.matchAll(/\b(19\d{2}|20\d{2})\b/g)].map((m) =>
+    Number(m[1]),
+  );
+  const startYear = years[0] ?? 0;
+  const isPresent = /(present|sekarang|current|saat ini|\bnow\b)/i.test(period);
+  const endYear = isPresent ? 9999 : (years[years.length - 1] ?? 0);
+  return endYear * 10_000 + startYear;
+}
+
+function sortByPeriodDesc<T extends { id: number; period?: string | null }>(
+  items: T[],
+): T[] {
+  return [...items].sort((a, b) => {
+    const scoreDiff = parsePeriodScore(b.period) - parsePeriodScore(a.period);
+    return scoreDiff !== 0 ? scoreDiff : b.id - a.id;
+  });
+}
+
 export const portfolioService = {
   async getSummary(): Promise<PortfolioSummaryDTO> {
     return cacheService.getOrSet("portfolio:summary", 300, async () => {
@@ -97,8 +117,16 @@ export const portfolioService = {
           imageUrl: skill.imageUrl,
           proficiency: skill.proficiency,
         })),
-        projects: projects.map(formatProject),
-        experiences: experiences.map((exp) => ({
+        projects: [...projects]
+          .sort((a, b) => {
+            if (a.isFeatured !== b.isFeatured) return a.isFeatured ? -1 : 1;
+            const aTime = a.lastPushedAt ? a.lastPushedAt.getTime() : 0;
+            const bTime = b.lastPushedAt ? b.lastPushedAt.getTime() : 0;
+            if (bTime !== aTime) return bTime - aTime;
+            return b.id - a.id;
+          })
+          .map(formatProject),
+        experiences: sortByPeriodDesc(experiences).map((exp) => ({
           id: exp.id,
           company: exp.company,
           roleId: exp.roleId,
