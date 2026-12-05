@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db.js";
 import { Error404 } from "../../utils/http-error.js";
 import { omitUndefined } from "../../utils/prisma-helpers.js";
@@ -11,8 +12,50 @@ import type {
   CreateWishlistBody,
   UpdateAccountBody,
   UpdateRecurringBody,
+  UpdateTransactionBody,
   UpdateWishlistBody,
 } from "./finance.schema.js";
+
+async function applyBalanceImpact(
+  tx: Prisma.TransactionClient,
+  record: {
+    type: string;
+    isInternalTransfer: boolean;
+    amount: number;
+    sourceAccountId: number | null;
+    destAccountId: number | null;
+  },
+  direction: 1 | -1,
+) {
+  const delta = record.amount * direction;
+  if (record.isInternalTransfer || record.type === "transfer") {
+    if (record.sourceAccountId) {
+      await tx.financeAccount.update({
+        where: { id: record.sourceAccountId },
+        data: { balance: { increment: -delta } },
+      });
+    }
+    if (record.destAccountId) {
+      await tx.financeAccount.update({
+        where: { id: record.destAccountId },
+        data: { balance: { increment: delta } },
+      });
+    }
+  } else if (record.type === "income") {
+    const targetAcc = record.destAccountId ?? record.sourceAccountId;
+    if (targetAcc) {
+      await tx.financeAccount.update({
+        where: { id: targetAcc },
+        data: { balance: { increment: delta } },
+      });
+    }
+  } else if (record.type === "expense" && record.sourceAccountId) {
+    await tx.financeAccount.update({
+      where: { id: record.sourceAccountId },
+      data: { balance: { increment: -delta } },
+    });
+  }
+}
 
 function parseAmountFromText(text: string): number {
   const lower = text.toLowerCase().replace(/\./g, "").replace(/,/g, "");
@@ -192,33 +235,7 @@ export const financeService = {
         },
       });
 
-      if (isOwnedTransfer) {
-        if (sourceAccountId) {
-          await tx.financeAccount.update({
-            where: { id: sourceAccountId },
-            data: { balance: { decrement: payload.amount } },
-          });
-        }
-        if (destAccountId) {
-          await tx.financeAccount.update({
-            where: { id: destAccountId },
-            data: { balance: { increment: payload.amount } },
-          });
-        }
-      } else if (finalType === "income") {
-        const targetAcc = destAccountId ?? sourceAccountId;
-        if (targetAcc) {
-          await tx.financeAccount.update({
-            where: { id: targetAcc },
-            data: { balance: { increment: payload.amount } },
-          });
-        }
-      } else if (finalType === "expense" && sourceAccountId) {
-        await tx.financeAccount.update({
-          where: { id: sourceAccountId },
-          data: { balance: { decrement: payload.amount } },
-        });
-      }
+      await applyBalanceImpact(tx, created, 1);
 
       return created;
     });
@@ -415,42 +432,75 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
     });
   },
 
+  async updateTransaction(id: number, payload: UpdateTransactionBody) {
+    const existing = await prisma.financeTransaction.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new Error404("Transaction not found");
+
+    const nextType = payload.type ?? existing.type;
+    const isInternalTransfer = nextType === "transfer";
+    const nextPillar = isInternalTransfer
+      ? "neutral"
+      : nextType === "income"
+        ? "income"
+        : payload.pillar &&
+            payload.pillar !== "neutral" &&
+            payload.pillar !== "income"
+          ? payload.pillar
+          : existing.pillar === "neutral" || existing.pillar === "income"
+            ? "survival"
+            : existing.pillar;
+    const nextAmount = payload.amount ?? existing.amount;
+    const nextSourceId =
+      payload.sourceAccountId !== undefined
+        ? payload.sourceAccountId
+        : existing.sourceAccountId;
+    const nextDestId = isInternalTransfer
+      ? payload.destAccountId !== undefined
+        ? payload.destAccountId
+        : existing.destAccountId
+      : null;
+
+    return prisma.$transaction(async (tx) => {
+      await applyBalanceImpact(tx, existing, -1);
+
+      const updated = await tx.financeTransaction.update({
+        where: { id },
+        data: {
+          type: nextType,
+          pillar: nextPillar,
+          amount: nextAmount,
+          description: payload.description ?? existing.description,
+          transactionDate: payload.transactionDate ?? existing.transactionDate,
+          sourceAccountId: nextSourceId,
+          destAccountId: nextDestId,
+          isInternalTransfer,
+        },
+        include: {
+          sourceAccount: {
+            select: { id: true, name: true, type: true, provider: true },
+          },
+          destAccount: {
+            select: { id: true, name: true, type: true, provider: true },
+          },
+        },
+      });
+
+      await applyBalanceImpact(tx, updated, 1);
+
+      return updated;
+    });
+  },
+
   async deleteTransaction(id: number) {
     const existing = await prisma.financeTransaction.findUnique({
       where: { id },
     });
     if (!existing) throw new Error404("Transaction not found");
 
-    const result = await prisma.$transaction(async (tx) => {
-      // Revert balance impact on delete
-      if (existing.isInternalTransfer || existing.type === "transfer") {
-        if (existing.sourceAccountId) {
-          await tx.financeAccount.update({
-            where: { id: existing.sourceAccountId },
-            data: { balance: { increment: existing.amount } },
-          });
-        }
-        if (existing.destAccountId) {
-          await tx.financeAccount.update({
-            where: { id: existing.destAccountId },
-            data: { balance: { decrement: existing.amount } },
-          });
-        }
-      } else if (existing.type === "income") {
-        const targetAcc = existing.destAccountId ?? existing.sourceAccountId;
-        if (targetAcc) {
-          await tx.financeAccount.update({
-            where: { id: targetAcc },
-            data: { balance: { decrement: existing.amount } },
-          });
-        }
-      } else if (existing.type === "expense" && existing.sourceAccountId) {
-        await tx.financeAccount.update({
-          where: { id: existing.sourceAccountId },
-          data: { balance: { increment: existing.amount } },
-        });
-      }
-
+    return prisma.$transaction(async (tx) => {
+      await applyBalanceImpact(tx, existing, -1);
       await tx.financeTransaction.delete({ where: { id } });
       return { id };
     });

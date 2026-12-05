@@ -11,6 +11,7 @@ import {
   quickParseBodySchema,
   updateAccountBodySchema,
   updateRecurringBodySchema,
+  updateTransactionBodySchema,
   updateWishlistBodySchema,
 } from "./finance.schema.js";
 
@@ -68,6 +69,17 @@ export async function financeRoutes(app: FastifyInstance) {
     `${prefix}/transactions/quick-parse`,
     { preHandler: [requireAuth], schema: { body: quickParseBodySchema } },
     financeController.quickParse,
+  );
+  server.patch(
+    `${prefix}/transactions/:id`,
+    {
+      preHandler: [requireAuth],
+      schema: {
+        params: financeIdParamsSchema,
+        body: updateTransactionBodySchema,
+      },
+    },
+    financeController.updateTransaction,
   );
   server.delete(
     `${prefix}/transactions/:id`,

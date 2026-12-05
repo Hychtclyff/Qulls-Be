@@ -8,6 +8,7 @@ import type {
   QuickParseBody,
   UpdateAccountBody,
   UpdateRecurringBody,
+  UpdateTransactionBody,
   UpdateWishlistBody,
 } from "./finance.schema.js";
 import { financeService } from "./finance.service.js";
@@ -73,6 +74,20 @@ export const financeController = {
   ) => {
     const data = await financeService.quickParseAndCreate(request.body.text);
     return res201(reply, "Transaction parsed and recorded", data);
+  },
+
+  updateTransaction: async (
+    request: FastifyRequest<{
+      Params: { id: number };
+      Body: UpdateTransactionBody;
+    }>,
+    reply: FastifyReply,
+  ) => {
+    const data = await financeService.updateTransaction(
+      request.params.id,
+      request.body,
+    );
+    return res200(reply, "Transaction updated", data);
   },
 
   deleteTransaction: async (

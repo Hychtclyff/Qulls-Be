@@ -38,6 +38,9 @@ export const createTransactionBodySchema = z.object({
 });
 
 export type CreateTransactionBody = z.infer<typeof createTransactionBodySchema>;
+export const updateTransactionBodySchema =
+  createTransactionBodySchema.partial();
+export type UpdateTransactionBody = z.infer<typeof updateTransactionBodySchema>;
 
 export const quickParseBodySchema = z.object({
   text: z.string().trim().min(2).max(500),
