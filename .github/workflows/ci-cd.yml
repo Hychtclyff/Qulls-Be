@@ -92,21 +92,3 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  deploy-vps:
-    name: Deploy to Hosting VPS
-    needs: docker-cd
-    if: vars.DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          script: |
-            cd /var/www/api
-            git pull origin main
-            docker compose up -d --build
-            docker image prune -f
