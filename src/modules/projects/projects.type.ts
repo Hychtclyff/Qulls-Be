@@ -1,3 +1,14 @@
+export interface ProjectRepositoryItemDTO {
+  label: string;
+  repoUrl: string;
+  githubRepoId?: string | null;
+  stars: number;
+  forks: number;
+  language?: string | null;
+  topics: string[];
+  lastPushedAt?: string | null;
+}
+
 export interface ProjectTechStackItemDTO {
   id: number;
   name: string;
@@ -18,6 +29,7 @@ export interface ProjectDTO {
   demoUrl: string | null;
   demoVideoUrl: string | null;
   repoUrl: string | null;
+  repositories: ProjectRepositoryItemDTO[];
   experienceId: number | null;
   developmentMethods: string[];
   githubRepoId: string | null;

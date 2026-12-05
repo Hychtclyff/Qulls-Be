@@ -136,6 +136,7 @@ model Project {
   experienceId       Int?           @map("experience_id")
   developmentMethods String[]       @default([]) @map("development_methods")
   repoUrl            String?        @map("repo_url")
+  repositories       Json           @default("[]")
   githubRepoId       String?        @map("github_repo_id")
   githubStars        Int            @default(0) @map("github_stars")
   githubForks        Int            @default(0) @map("github_forks")

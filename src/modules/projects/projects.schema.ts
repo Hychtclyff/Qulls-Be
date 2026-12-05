@@ -13,6 +13,17 @@ export const listProjectsQuerySchema = z.object({
 
 export type ListProjectsQuery = z.infer<typeof listProjectsQuerySchema>;
 
+export const projectRepositoryItemSchema = z.object({
+  label: z.string().trim().min(1).max(60),
+  repoUrl: z.string().url(),
+  githubRepoId: z.string().nullable().optional(),
+  stars: z.number().int().min(0).default(0),
+  forks: z.number().int().min(0).default(0),
+  language: z.string().nullable().optional(),
+  topics: z.array(z.string()).default([]),
+  lastPushedAt: z.string().nullable().optional(),
+});
+
 export const createProjectBodySchema = z.object({
   titleId: z.string().min(1),
   titleEn: z.string().min(1),
@@ -26,6 +37,7 @@ export const createProjectBodySchema = z.object({
   experienceId: z.number().int().positive().nullable().optional(),
   developmentMethods: z.array(z.string().min(1)).default([]),
   repoUrl: z.string().url().nullable().optional(),
+  repositories: z.array(projectRepositoryItemSchema).optional(),
   githubRepoId: z.string().nullable().optional(),
   githubStars: z.number().int().min(0).default(0),
   githubForks: z.number().int().min(0).default(0),
@@ -67,6 +79,7 @@ export const projectOutputSchema = z.object({
   demoUrl: z.string().nullable(),
   demoVideoUrl: z.string().nullable(),
   repoUrl: z.string().nullable(),
+  repositories: z.array(projectRepositoryItemSchema).default([]),
   experienceId: z.number().nullable(),
   developmentMethods: z.array(z.string()),
   githubRepoId: z.string().nullable(),

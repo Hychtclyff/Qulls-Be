@@ -7,7 +7,7 @@ import type {
   ListProjectsQuery,
   UpdateProjectBody,
 } from "./projects.schema.js";
-import type { ProjectDTO } from "./projects.type.js";
+import type { ProjectDTO, ProjectRepositoryItemDTO } from "./projects.type.js";
 
 const projectWithSkillsInclude = {
   skills: {
@@ -25,6 +25,30 @@ export type ProjectWithSkills = Prisma.ProjectGetPayload<{
   include: typeof projectWithSkillsInclude;
 }>;
 
+function parseRepositories(raw: unknown): ProjectRepositoryItemDTO[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === "object",
+    )
+    .map((item) => ({
+      label: typeof item.label === "string" ? item.label : "Repository",
+      repoUrl: typeof item.repoUrl === "string" ? item.repoUrl : "",
+      githubRepoId:
+        typeof item.githubRepoId === "string" ? item.githubRepoId : null,
+      stars: typeof item.stars === "number" ? item.stars : 0,
+      forks: typeof item.forks === "number" ? item.forks : 0,
+      language: typeof item.language === "string" ? item.language : null,
+      topics: Array.isArray(item.topics)
+        ? item.topics.filter((t): t is string => typeof t === "string")
+        : [],
+      lastPushedAt:
+        typeof item.lastPushedAt === "string" ? item.lastPushedAt : null,
+    }))
+    .filter((item) => Boolean(item.repoUrl));
+}
+
 export function formatProject(project: ProjectWithSkills): ProjectDTO {
   return {
     id: project.id,
@@ -38,6 +62,7 @@ export function formatProject(project: ProjectWithSkills): ProjectDTO {
     demoUrl: project.demoUrl,
     demoVideoUrl: project.demoVideoUrl ?? null,
     repoUrl: project.repoUrl,
+    repositories: parseRepositories(project.repositories),
     experienceId: project.experienceId,
     developmentMethods: project.developmentMethods,
     githubRepoId: project.githubRepoId,
@@ -117,8 +142,35 @@ export const projectsService = {
   },
 
   async create(payload: CreateProjectBody): Promise<ProjectDTO> {
-    const { skillIds, ...rest } = payload;
-    const projectData = omitUndefined(rest);
+    const { skillIds, repositories, ...rest } = payload;
+    const primaryRepo = repositories?.[0];
+    const normalizedRest = {
+      ...rest,
+      ...(primaryRepo && !rest.repoUrl
+        ? {
+            repoUrl: primaryRepo.repoUrl,
+            githubRepoId: rest.githubRepoId ?? primaryRepo.githubRepoId ?? null,
+            githubStars: rest.githubStars || primaryRepo.stars,
+            githubForks: rest.githubForks || primaryRepo.forks,
+            githubLanguage: rest.githubLanguage ?? primaryRepo.language ?? null,
+            githubTopics:
+              rest.githubTopics.length > 0
+                ? rest.githubTopics
+                : primaryRepo.topics,
+            lastPushedAt:
+              rest.lastPushedAt ??
+              (primaryRepo.lastPushedAt
+                ? new Date(primaryRepo.lastPushedAt)
+                : null),
+          }
+        : {}),
+    };
+    const projectData = {
+      ...omitUndefined(normalizedRest),
+      ...(repositories !== undefined
+        ? { repositories: repositories as unknown as Prisma.InputJsonValue }
+        : {}),
+    };
 
     const created = await prisma.$transaction(async (tx) => {
       const uniqueSkillIds =
@@ -143,8 +195,34 @@ export const projectsService = {
   },
 
   async update(id: number, payload: UpdateProjectBody): Promise<ProjectDTO> {
-    const { skillIds, ...rest } = payload;
-    const projectData = omitUndefined(rest);
+    const { skillIds, repositories, ...rest } = payload;
+    const primaryRepo = repositories?.[0];
+    const normalizedRest = {
+      ...rest,
+      ...(repositories !== undefined
+        ? {
+            repoUrl: rest.repoUrl ?? primaryRepo?.repoUrl ?? null,
+            githubRepoId:
+              rest.githubRepoId ?? primaryRepo?.githubRepoId ?? null,
+            githubStars: rest.githubStars ?? primaryRepo?.stars ?? 0,
+            githubForks: rest.githubForks ?? primaryRepo?.forks ?? 0,
+            githubLanguage:
+              rest.githubLanguage ?? primaryRepo?.language ?? null,
+            githubTopics: rest.githubTopics ?? primaryRepo?.topics ?? [],
+            lastPushedAt:
+              rest.lastPushedAt ??
+              (primaryRepo?.lastPushedAt
+                ? new Date(primaryRepo.lastPushedAt)
+                : null),
+          }
+        : {}),
+    };
+    const projectData = {
+      ...omitUndefined(normalizedRest),
+      ...(repositories !== undefined
+        ? { repositories: repositories as unknown as Prisma.InputJsonValue }
+        : {}),
+    };
 
     const updated = await prisma.$transaction(async (tx) => {
       const existing = await tx.project.findUnique({
