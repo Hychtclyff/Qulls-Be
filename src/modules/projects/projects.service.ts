@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/db.js";
+import { cacheService } from "../../utils/cache.js";
 import { Error400, Error404 } from "../../utils/http-error.js";
 import { omitUndefined } from "../../utils/prisma-helpers.js";
 import type {
@@ -192,6 +193,7 @@ export const projectsService = {
       });
     });
 
+    await cacheService.delByPrefix("portfolio:");
     return formatProject(created);
   },
 
@@ -257,6 +259,7 @@ export const projectsService = {
       });
     });
 
+    await cacheService.delByPrefix("portfolio:");
     return formatProject(updated);
   },
 
@@ -276,6 +279,7 @@ export const projectsService = {
       where: { id },
     });
 
+    await cacheService.delByPrefix("portfolio:");
     return formatted;
   },
 };

@@ -1,5 +1,6 @@
 import type { Profile, SocialLink } from "@prisma/client";
 import { prisma } from "../../lib/db.js";
+import { cacheService } from "../../utils/cache.js";
 import { Error400, Error404 } from "../../utils/http-error.js";
 import { omitUndefined } from "../../utils/prisma-helpers.js";
 import type { CreateProfileBody, UpdateProfileBody } from "./profile.schema.js";
@@ -82,6 +83,7 @@ export const profileService = {
       },
     });
 
+    await cacheService.delByPrefix("portfolio:");
     return formatProfile(created);
   },
 
@@ -100,6 +102,7 @@ export const profileService = {
       data,
     });
 
+    await cacheService.delByPrefix("portfolio:");
     return formatProfile(updated);
   },
 
@@ -116,6 +119,7 @@ export const profileService = {
       where: { id },
     });
 
+    await cacheService.delByPrefix("portfolio:");
     return formatProfile(deleted);
   },
 };
