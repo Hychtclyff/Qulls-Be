@@ -3,7 +3,7 @@ import { Error404 } from "../../utils/http-error.js";
 import { cacheService } from "../../utils/cache.js";
 import { cronScheduler } from "../../utils/cron.js";
 import { res200 } from "../../utils/response.js";
-import { systemService } from "./system.service.js";
+import { systemService, type ImportConfigBody } from "./system.service.js";
 
 export const systemController = {
   health: async (_request: FastifyRequest, reply: FastifyReply) => {
@@ -14,6 +14,28 @@ export const systemController = {
   config: async (_request: FastifyRequest, reply: FastifyReply) => {
     const data = await systemService.getSafeConfig();
     return res200(reply, "Admin config fetched", data);
+  },
+
+  exportConfig: async (
+    request: FastifyRequest<{ Querystring: { includeSecrets: boolean } }>,
+    reply: FastifyReply,
+  ) => {
+    const data = await systemService.exportConfig(
+      Boolean(request.query.includeSecrets),
+    );
+    return res200(reply, "Admin config exported", data);
+  },
+
+  importConfig: async (
+    request: FastifyRequest<{ Body: ImportConfigBody }>,
+    reply: FastifyReply,
+  ) => {
+    const data = await systemService.importConfig(request.body);
+    return res200(
+      reply,
+      `${data.importedCount} integration config(s) imported`,
+      data,
+    );
   },
 
   migrate: async (_request: FastifyRequest, reply: FastifyReply) => {

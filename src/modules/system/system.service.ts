@@ -4,6 +4,8 @@ import { z } from "zod";
 import { prisma } from "../../lib/db.js";
 import { cacheService } from "../../utils/cache.js";
 import { cronScheduler } from "../../utils/cron.js";
+import { decryptSecret } from "../../utils/secret-crypto.js";
+import { integrationProviderParamsSchema } from "../integrations/integrations.schema.js";
 import { integrationsService } from "../integrations/integrations.service.js";
 
 const execFileAsync = promisify(execFile);
@@ -113,6 +115,76 @@ export const triggerMigrationResponseSchema = {
         ok: z.boolean(),
         durationMs: z.number(),
         output: z.string(),
+      }),
+    }),
+  },
+};
+
+export const exportConfigQuerySchema = z.object({
+  includeSecrets: z
+    .enum(["true", "false"])
+    .optional()
+    .transform((v) => v === "true"),
+});
+
+export const exportedIntegrationItemSchema = z.object({
+  provider: integrationProviderParamsSchema.shape.provider,
+  isEnabled: z.boolean(),
+  baseUrl: z.string().nullable(),
+  username: z.string().nullable(),
+  database: z.string().nullable(),
+  apiKey: z.string().nullable().optional(),
+});
+
+export const exportConfigResponseSchema = {
+  tags: ["System"],
+  summary: "Export integration configurations as portable JSON",
+  security: [{ bearerAuth: [] }],
+  querystring: exportConfigQuerySchema,
+  response: {
+    200: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: z.object({
+        version: z.number(),
+        exportedAt: z.string(),
+        includesSecrets: z.boolean(),
+        integrations: z.array(exportedIntegrationItemSchema),
+      }),
+    }),
+  },
+};
+
+export const importConfigBodySchema = z.object({
+  version: z.number().int().min(1).optional(),
+  integrations: z
+    .array(
+      z.object({
+        provider: integrationProviderParamsSchema.shape.provider,
+        isEnabled: z.boolean().optional(),
+        baseUrl: z.string().trim().max(300).nullable().optional(),
+        username: z.string().trim().max(160).nullable().optional(),
+        database: z.string().trim().max(160).nullable().optional(),
+        apiKey: z.string().trim().max(500).nullable().optional(),
+      }),
+    )
+    .min(1, "Minimal 1 konfigurasi integrasi diperlukan"),
+});
+
+export type ImportConfigBody = z.infer<typeof importConfigBodySchema>;
+
+export const importConfigSchema = {
+  tags: ["System"],
+  summary: "Import integration configurations from JSON",
+  security: [{ bearerAuth: [] }],
+  body: importConfigBodySchema,
+  response: {
+    200: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: z.object({
+        importedCount: z.number(),
+        providers: z.array(z.string()),
       }),
     }),
   },
@@ -231,6 +303,61 @@ export const systemService = {
         lastSyncedAt: i.lastSyncedAt,
       })),
       envTemplate,
+    };
+  },
+
+  async exportConfig(includeSecrets: boolean) {
+    const rows = await prisma.integrationSetting.findMany({
+      orderBy: { provider: "asc" },
+    });
+
+    const validProviders = new Set<string>(
+      integrationProviderParamsSchema.shape.provider.options,
+    );
+
+    const integrations = rows
+      .filter((row) => validProviders.has(row.provider))
+      .map((row) => {
+        const plainApiKey = includeSecrets
+          ? decryptSecret(row.apiKey).trim()
+          : "";
+        return {
+          provider: row.provider as z.infer<
+            typeof integrationProviderParamsSchema.shape.provider
+          >,
+          isEnabled: row.isEnabled,
+          baseUrl: row.baseUrl,
+          username: row.username,
+          database: row.database,
+          ...(includeSecrets && plainApiKey ? { apiKey: plainApiKey } : {}),
+        };
+      });
+
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      includesSecrets: includeSecrets,
+      integrations,
+    };
+  },
+
+  async importConfig(payload: ImportConfigBody) {
+    const providers: string[] = [];
+
+    for (const item of payload.integrations) {
+      await integrationsService.upsert(item.provider, {
+        isEnabled: item.isEnabled,
+        baseUrl: item.baseUrl,
+        username: item.username,
+        database: item.database,
+        ...(item.apiKey !== undefined ? { apiKey: item.apiKey } : {}),
+      });
+      providers.push(item.provider);
+    }
+
+    return {
+      importedCount: providers.length,
+      providers,
     };
   },
 

@@ -4,6 +4,8 @@ import { z } from "zod";
 import { requireAuth } from "../../plugins/auth.js";
 import { systemController } from "./system.controller.js";
 import {
+  exportConfigResponseSchema,
+  importConfigSchema,
   systemConfigResponseSchema,
   systemHealthResponseSchema,
   triggerMigrationResponseSchema,
@@ -22,6 +24,18 @@ export const systemRoutes = async (app: FastifyInstance) => {
     preHandler: [requireAuth],
     schema: systemConfigResponseSchema,
     handler: systemController.config,
+  });
+
+  server.get("/system/config/export", {
+    preHandler: [requireAuth],
+    schema: exportConfigResponseSchema,
+    handler: systemController.exportConfig,
+  });
+
+  server.post("/system/config/import", {
+    preHandler: [requireAuth],
+    schema: importConfigSchema,
+    handler: systemController.importConfig,
   });
 
   server.post("/system/migrate", {
