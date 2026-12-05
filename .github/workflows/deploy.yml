@@ -30,9 +30,11 @@ jobs:
             echo "DISCORD_WEBHOOK_URL secret is not set, skipping Discord notification."
             exit 0
           fi
-          if [ "${{ job.status }}" == "success" ]; then
-            MSG="✅ **Deploy Berhasil:** \`${{ github.repository }}\` (\`${{ github.sha }}\`) sudah live di VPS!"
+          RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ "${{ job.status }}" = "success" ]; then
+            MSG="✅ **Deploy Berhasil:** \`${{ github.repository }}\` (\`${{ github.sha }}\`) sudah live di VPS! ([Lihat Log]($RUN_URL))"
           else
-            MSG="❌ **Deploy Gagal:** \`${{ github.repository }}\` (\`${{ github.sha }}\`) gagal saat deploy ke VPS!"
+            MSG="❌ **Deploy Gagal:** \`${{ github.repository }}\` (\`${{ github.sha }}\`) gagal saat deploy ke VPS! ([Lihat Log]($RUN_URL))"
           fi
-          curl -sS -f -H "Content-Type: application/json" -d "{\"content\": \"$MSG\"}" "$DISCORD_WEBHOOK"
+          PAYLOAD=$(jq -n --arg content "$MSG" '{content: $content}')
+          curl -sS -f -H "Content-Type: application/json" -d "$PAYLOAD" "$DISCORD_WEBHOOK"
