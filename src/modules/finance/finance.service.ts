@@ -1,0 +1,544 @@
+import { prisma } from "../../lib/db.js";
+import { Error404 } from "../../utils/http-error.js";
+import { omitUndefined } from "../../utils/prisma-helpers.js";
+import { errorLogsService } from "../error-logs/errorLogs.service.js";
+import { discordNotifier } from "../integrations/discordNotifier.service.js";
+import { integrationsService } from "../integrations/integrations.service.js";
+import type {
+  CreateAccountBody,
+  CreateRecurringBody,
+  CreateTransactionBody,
+  CreateWishlistBody,
+  UpdateAccountBody,
+  UpdateRecurringBody,
+  UpdateWishlistBody,
+} from "./finance.schema.js";
+
+function parseAmountFromText(text: string): number {
+  const lower = text.toLowerCase().replace(/\./g, "").replace(/,/g, "");
+  const jtMatch = /(\d+(?:\.\d+)?)\s*(?:jt|juta)/.exec(lower);
+  if (jtMatch) return Math.round(Number(jtMatch[1]) * 1_000_000);
+
+  const rbMatch = /(\d+(?:\.\d+)?)\s*(?:rb|ribu|k)\b/.exec(lower);
+  if (rbMatch) return Math.round(Number(rbMatch[1]) * 1_000);
+
+  const numMatch = /\b(\d{3,12})\b/.exec(lower);
+  return numMatch ? Number(numMatch[1]) : 0;
+}
+
+export const financeService = {
+  async getSummary() {
+    const [accounts, transactions] = await Promise.all([
+      prisma.financeAccount.findMany({ orderBy: { id: "asc" } }),
+      prisma.financeTransaction.findMany({
+        orderBy: { transactionDate: "desc" },
+      }),
+    ]);
+
+    const totalBalance = accounts.reduce((sum, a) => sum + a.balance, 0);
+
+    let totalIncome = 0;
+    let totalExpense = 0;
+    let totalInternalTransfer = 0;
+    const pillars: Record<string, number> = {
+      survival: 0,
+      optional: 0,
+      culture: 0,
+      unexpected: 0,
+    };
+
+    for (const tx of transactions) {
+      if (
+        tx.isInternalTransfer ||
+        tx.type === "transfer" ||
+        tx.pillar === "neutral"
+      ) {
+        totalInternalTransfer += tx.amount;
+        continue;
+      }
+      if (tx.type === "income") {
+        totalIncome += tx.amount;
+      } else {
+        totalExpense += tx.amount;
+        if (tx.pillar in pillars) {
+          pillars[tx.pillar] = (pillars[tx.pillar] ?? 0) + tx.amount;
+        }
+      }
+    }
+
+    return {
+      totalBalance,
+      totalIncome,
+      totalExpense,
+      totalInternalTransfer,
+      netCashflow: totalIncome - totalExpense,
+      pillars,
+      accountsCount: accounts.length,
+      transactionsCount: transactions.length,
+    };
+  },
+
+  async listAccounts() {
+    return prisma.financeAccount.findMany({ orderBy: { id: "asc" } });
+  },
+
+  async createAccount(payload: CreateAccountBody) {
+    return prisma.financeAccount.create({
+      data: {
+        name: payload.name,
+        type: payload.type,
+        provider: payload.provider,
+        accountNumber: payload.accountNumber ?? null,
+        aliases: payload.aliases,
+        balance: payload.balance,
+        isDefault: payload.isDefault,
+      },
+    });
+  },
+
+  async updateAccount(id: number, payload: UpdateAccountBody) {
+    const existing = await prisma.financeAccount.findUnique({ where: { id } });
+    if (!existing) throw new Error404("Account not found");
+    return prisma.financeAccount.update({
+      where: { id },
+      data: omitUndefined(payload),
+    });
+  },
+
+  async deleteAccount(id: number) {
+    const existing = await prisma.financeAccount.findUnique({ where: { id } });
+    if (!existing) throw new Error404("Account not found");
+    await prisma.financeAccount.delete({ where: { id } });
+    return { id };
+  },
+
+  async listTransactions() {
+    return prisma.financeTransaction.findMany({
+      orderBy: [{ transactionDate: "desc" }, { id: "desc" }],
+      include: {
+        sourceAccount: {
+          select: { id: true, name: true, type: true, provider: true },
+        },
+        destAccount: {
+          select: { id: true, name: true, type: true, provider: true },
+        },
+      },
+    });
+  },
+
+  async createTransaction(payload: CreateTransactionBody) {
+    const allAccounts = await prisma.financeAccount.findMany();
+    const sourceAccountId = payload.sourceAccountId ?? null;
+    let destAccountId = payload.destAccountId ?? null;
+
+    // Smart detection: if description mentions a destination owned e-wallet/bank on topup/transfer
+    const lowerDesc = payload.description.toLowerCase();
+    const isTransferKeyword =
+      /\b(transfer|tf|topup|top up|isi saldo|pindah saldo|tarik tunai)\b/.test(
+        lowerDesc,
+      );
+
+    if (!destAccountId && isTransferKeyword) {
+      const matchedDest = allAccounts.find((acc) => {
+        if (acc.id === sourceAccountId) return false;
+        const tokens = [
+          acc.name.toLowerCase(),
+          acc.provider.toLowerCase(),
+          ...(acc.accountNumber ? [acc.accountNumber.toLowerCase()] : []),
+          ...acc.aliases.map((a) => a.toLowerCase()),
+        ];
+        return tokens.some((tok) => tok.length >= 2 && lowerDesc.includes(tok));
+      });
+      if (matchedDest) {
+        destAccountId = matchedDest.id;
+      }
+    }
+
+    // Prevent double-counting when moving funds between owned accounts/e-wallets
+    const isOwnedTransfer =
+      payload.type === "transfer" ||
+      (sourceAccountId !== null &&
+        destAccountId !== null &&
+        sourceAccountId !== destAccountId) ||
+      (isTransferKeyword && destAccountId !== null);
+
+    const finalType = isOwnedTransfer ? "transfer" : payload.type;
+    const finalPillar = isOwnedTransfer
+      ? "neutral"
+      : finalType === "income"
+        ? "income"
+        : payload.pillar;
+
+    const result = await prisma.$transaction(async (tx) => {
+      const created = await tx.financeTransaction.create({
+        data: {
+          type: finalType,
+          pillar: finalPillar,
+          amount: payload.amount,
+          description: payload.description,
+          transactionDate: payload.transactionDate ?? new Date(),
+          sourceAccountId,
+          destAccountId,
+          isInternalTransfer: isOwnedTransfer,
+          status: "confirmed",
+        },
+        include: {
+          sourceAccount: {
+            select: { id: true, name: true, type: true, provider: true },
+          },
+          destAccount: {
+            select: { id: true, name: true, type: true, provider: true },
+          },
+        },
+      });
+
+      if (isOwnedTransfer) {
+        if (sourceAccountId) {
+          await tx.financeAccount.update({
+            where: { id: sourceAccountId },
+            data: { balance: { decrement: payload.amount } },
+          });
+        }
+        if (destAccountId) {
+          await tx.financeAccount.update({
+            where: { id: destAccountId },
+            data: { balance: { increment: payload.amount } },
+          });
+        }
+      } else if (finalType === "income") {
+        const targetAcc = destAccountId ?? sourceAccountId;
+        if (targetAcc) {
+          await tx.financeAccount.update({
+            where: { id: targetAcc },
+            data: { balance: { increment: payload.amount } },
+          });
+        }
+      } else if (finalType === "expense" && sourceAccountId) {
+        await tx.financeAccount.update({
+          where: { id: sourceAccountId },
+          data: { balance: { decrement: payload.amount } },
+        });
+      }
+
+      return created;
+    });
+
+    const formattedAmount = new Intl.NumberFormat("id-ID", {
+      style: "currency",
+      currency: "IDR",
+      maximumFractionDigits: 0,
+    }).format(payload.amount);
+
+    discordNotifier.sendAsync({
+      category: "finance",
+      title: result.isInternalTransfer
+        ? "⇄ Transfer Internal (Netral)"
+        : result.type === "income"
+          ? "💰 Pemasukan Kakeibo"
+          : "💸 Pengeluaran Kakeibo",
+      description: result.description,
+      color: result.isInternalTransfer
+        ? 0x3b82f6
+        : result.type === "income"
+          ? 0x10b981
+          : 0xf43f5e,
+      fields: [
+        { name: "Nominal", value: formattedAmount, inline: true },
+        { name: "Pilar", value: result.pillar, inline: true },
+      ],
+    });
+
+    return result;
+  },
+
+  async quickParseAndCreate(text: string) {
+    const accounts = await prisma.financeAccount.findMany();
+    const geminiCfg = await integrationsService.getGeminiConfig();
+
+    if (geminiCfg.isEnabled && geminiCfg.apiKey) {
+      try {
+        const accountList = accounts
+          .map((a) => `id=${a.id} name="${a.name}" provider="${a.provider}"`)
+          .join("; ");
+        const prompt = `Parse this Indonesian personal finance note into strict JSON (no markdown).
+Owned accounts: [${accountList}]
+Text: "${text}"
+Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional"|"culture"|"unexpected"|"income"|"neutral","amount":number,"description":string,"sourceAccountId":number|null,"destAccountId":number|null}`;
+
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiCfg.model)}:generateContent?key=${encodeURIComponent(geminiCfg.apiKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: {
+                temperature: 0.1,
+                responseMimeType: "application/json",
+              },
+            }),
+          },
+        );
+
+        if (res.ok) {
+          const json = (await res.json()) as {
+            candidates?: { content?: { parts?: { text?: string }[] } }[];
+          };
+          const raw = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+          if (raw) {
+            const parsed = JSON.parse(raw) as {
+              type?: "income" | "expense" | "transfer";
+              pillar?: CreateTransactionBody["pillar"];
+              amount?: number;
+              description?: string;
+              sourceAccountId?: number | null;
+              destAccountId?: number | null;
+            };
+            if (parsed.amount && parsed.amount > 0) {
+              return this.createTransaction({
+                type: parsed.type ?? "expense",
+                pillar: parsed.pillar ?? "survival",
+                amount: parsed.amount,
+                description: parsed.description?.trim() || text,
+                sourceAccountId: parsed.sourceAccountId ?? null,
+                destAccountId: parsed.destAccountId ?? null,
+              });
+            }
+          }
+        }
+      } catch (err) {
+        errorLogsService.recordAsync({
+          source: "integration",
+          level: "warn",
+          path: "finance:quickParse:gemini",
+          message:
+            err instanceof Error
+              ? `Gemini quick-parse fallback: ${err.message}`
+              : "Gemini quick-parse fallback",
+          stack: err instanceof Error ? (err.stack ?? null) : null,
+        });
+        // Fall back to deterministic parser below
+      }
+    }
+
+    const amount = parseAmountFromText(text);
+    if (!amount || amount <= 0) {
+      throw new Error404(
+        "Nominal tidak terdeteksi dari teks (contoh: 50rb atau 150000)",
+      );
+    }
+
+    const lower = text.toLowerCase();
+
+    const findMentionedAccounts = () => {
+      const matched: { id: number; idx: number }[] = [];
+      for (const acc of accounts) {
+        const tokens = [
+          acc.name.toLowerCase(),
+          acc.provider.toLowerCase(),
+          ...(acc.accountNumber ? [acc.accountNumber.toLowerCase()] : []),
+          ...acc.aliases.map((a) => a.toLowerCase()),
+        ];
+        let bestIdx = Number.POSITIVE_INFINITY;
+        for (const tok of tokens) {
+          if (tok.length < 2) continue;
+          const idx = lower.indexOf(tok);
+          if (idx !== -1 && idx < bestIdx) bestIdx = idx;
+        }
+        if (bestIdx < Number.POSITIVE_INFINITY) {
+          matched.push({ id: acc.id, idx: bestIdx });
+        }
+      }
+      return matched.sort((a, b) => a.idx - b.idx).map((m) => m.id);
+    };
+
+    const mentionedIds = findMentionedAccounts();
+    const isTransfer =
+      /\b(transfer|tf|topup|top up|isi saldo|pindah)\b/.test(lower) &&
+      mentionedIds.length >= 2;
+    const isIncome =
+      !isTransfer &&
+      /\b(gaji|pemasukan|income|bonus|masuk|dapat)\b/.test(lower);
+
+    let sourceAccountId: number | null = null;
+    let destAccountId: number | null = null;
+
+    if (isTransfer) {
+      // Check "dari X ke Y" vs "topup Y dari X"
+      const dariMatch = /dari\s+([a-z0-9\s]+)/.exec(lower);
+      const dariText = dariMatch?.[1];
+      if (dariText) {
+        const sourceMatch = accounts.find((acc) =>
+          [
+            acc.name.toLowerCase(),
+            acc.provider.toLowerCase(),
+            ...acc.aliases.map((a) => a.toLowerCase()),
+          ].some((t) => t.length >= 2 && dariText.includes(t)),
+        );
+        if (sourceMatch) {
+          sourceAccountId = sourceMatch.id;
+          destAccountId =
+            mentionedIds.find((id) => id !== sourceMatch.id) ?? null;
+        }
+      }
+      if (!sourceAccountId) {
+        sourceAccountId = mentionedIds[0] ?? null;
+        destAccountId = mentionedIds[1] ?? null;
+      }
+    } else if (isIncome) {
+      destAccountId =
+        mentionedIds[0] ?? accounts.find((a) => a.isDefault)?.id ?? null;
+    } else {
+      sourceAccountId =
+        mentionedIds[0] ?? accounts.find((a) => a.isDefault)?.id ?? null;
+    }
+
+    let pillar: CreateTransactionBody["pillar"] = "survival";
+    if (isTransfer) pillar = "neutral";
+    else if (isIncome) pillar = "income";
+    else if (
+      /\b(optional|kopi|nongkrong|hiburan|jajan|nonton|game)\b/.test(lower)
+    )
+      pillar = "optional";
+    else if (/\b(culture|buku|kursus|udemy|ai|chatgpt|claude)\b/.test(lower))
+      pillar = "culture";
+    else if (/\b(unexpected|darurat|sakit|servis|ban)\b/.test(lower))
+      pillar = "unexpected";
+
+    return this.createTransaction({
+      type: isTransfer ? "transfer" : isIncome ? "income" : "expense",
+      pillar,
+      amount,
+      description: text,
+      sourceAccountId,
+      destAccountId,
+    });
+  },
+
+  async deleteTransaction(id: number) {
+    const existing = await prisma.financeTransaction.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new Error404("Transaction not found");
+
+    const result = await prisma.$transaction(async (tx) => {
+      // Revert balance impact on delete
+      if (existing.isInternalTransfer || existing.type === "transfer") {
+        if (existing.sourceAccountId) {
+          await tx.financeAccount.update({
+            where: { id: existing.sourceAccountId },
+            data: { balance: { increment: existing.amount } },
+          });
+        }
+        if (existing.destAccountId) {
+          await tx.financeAccount.update({
+            where: { id: existing.destAccountId },
+            data: { balance: { decrement: existing.amount } },
+          });
+        }
+      } else if (existing.type === "income") {
+        const targetAcc = existing.destAccountId ?? existing.sourceAccountId;
+        if (targetAcc) {
+          await tx.financeAccount.update({
+            where: { id: targetAcc },
+            data: { balance: { decrement: existing.amount } },
+          });
+        }
+      } else if (existing.type === "expense" && existing.sourceAccountId) {
+        await tx.financeAccount.update({
+          where: { id: existing.sourceAccountId },
+          data: { balance: { increment: existing.amount } },
+        });
+      }
+
+      await tx.financeTransaction.delete({ where: { id } });
+      return { id };
+    });
+  },
+
+  async listWishlists() {
+    return prisma.financeWishlist.findMany({ orderBy: { id: "desc" } });
+  },
+
+  async createWishlist(payload: CreateWishlistBody) {
+    return prisma.financeWishlist.create({ data: payload });
+  },
+
+  async updateWishlist(id: number, payload: UpdateWishlistBody) {
+    const existing = await prisma.financeWishlist.findUnique({ where: { id } });
+    if (!existing) throw new Error404("Wishlist item not found");
+    return prisma.financeWishlist.update({
+      where: { id },
+      data: omitUndefined(payload),
+    });
+  },
+
+  async deleteWishlist(id: number) {
+    const existing = await prisma.financeWishlist.findUnique({ where: { id } });
+    if (!existing) throw new Error404("Wishlist item not found");
+    await prisma.financeWishlist.delete({ where: { id } });
+    return { id };
+  },
+
+  async listRecurring() {
+    return prisma.financeRecurring.findMany({
+      orderBy: { dueDay: "asc" },
+      include: {
+        account: { select: { id: true, name: true, provider: true } },
+      },
+    });
+  },
+
+  async createRecurring(payload: CreateRecurringBody) {
+    return prisma.financeRecurring.create({
+      data: {
+        name: payload.name,
+        amount: payload.amount,
+        pillar: payload.pillar,
+        dueDay: payload.dueDay,
+        accountId: payload.accountId ?? null,
+        isActive: payload.isActive,
+      },
+    });
+  },
+
+  async updateRecurring(id: number, payload: UpdateRecurringBody) {
+    const existing = await prisma.financeRecurring.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new Error404("Recurring bill not found");
+    return prisma.financeRecurring.update({
+      where: { id },
+      data: omitUndefined(payload),
+    });
+  },
+
+  async payRecurring(id: number) {
+    const bill = await prisma.financeRecurring.findUnique({ where: { id } });
+    if (!bill) throw new Error404("Recurring bill not found");
+
+    const tx = await this.createTransaction({
+      type: "expense",
+      pillar: (bill.pillar as CreateTransactionBody["pillar"]) || "survival",
+      amount: bill.amount,
+      description: `Tagihan Rutin: ${bill.name}`,
+      sourceAccountId: bill.accountId ?? null,
+    });
+
+    await prisma.financeRecurring.update({
+      where: { id },
+      data: { lastPaidAt: new Date() },
+    });
+
+    return tx;
+  },
+
+  async deleteRecurring(id: number) {
+    const existing = await prisma.financeRecurring.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new Error404("Recurring bill not found");
+    await prisma.financeRecurring.delete({ where: { id } });
+    return { id };
+  },
+};

@@ -1,79 +1,106 @@
-import { Type, type Static } from "@sinclair/typebox";
-import { createInsertSchema, createSelectSchema } from "drizzle-typebox";
-import { socialLinks } from "../../common/db/schema/index.js";
-import {
-  errorResponseSchema,
-  successResponse,
-} from "../../common/utils/successResponse.js";
-import { idParamsSchema } from "../../common/schema/shared.js";
+import { z } from "zod";
 
-export const insertSocialSchema = createInsertSchema(socialLinks, {
-  id: Type.Optional(Type.Number()),
-  profileId: Type.Number(),
-  name: Type.String({ minLength: 2, examples: ["GitHub", "LinkedIn"] }),
-  handle: Type.Optional(Type.String()),
-  url: Type.String({ format: "uri", examples: ["https://github.com/yudi"] }),
-  iconName: Type.String({ minLength: 1 }),
-  bgColor: Type.Optional(
-    Type.String({ pattern: "^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$" }),
-  ),
+export const socialIdParamsSchema = z.object({
+  id: z.coerce.number().int().positive(),
 });
 
-export const baseSelectSocial = createSelectSchema(socialLinks);
+export type SocialIdParams = z.infer<typeof socialIdParamsSchema>;
 
-export const updateSocialSchema = Type.Partial(insertSocialSchema);
+export const createSocialBodySchema = z.object({
+  profileId: z.coerce.number().int().positive().default(1),
+  name: z.string().min(2),
+  handle: z.string().nullable().optional(),
+  url: z.string().url(),
+  iconName: z.string().min(1),
+  bgColor: z
+    .string()
+    .regex(/^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/)
+    .nullable()
+    .optional(),
+});
 
-export const socialParamsSchema = Type.Object({
-  id: Type.Number({ description: "Social Link ID" }),
+export type CreateSocialBody = z.infer<typeof createSocialBodySchema>;
+
+export const updateSocialBodySchema = createSocialBodySchema.partial();
+
+export type UpdateSocialBody = z.infer<typeof updateSocialBodySchema>;
+
+export const socialOutputSchema = z.object({
+  id: z.number(),
+  profileId: z.number(),
+  name: z.string(),
+  handle: z.string().nullable(),
+  url: z.string(),
+  iconName: z.string(),
+  bgColor: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
 });
 
 export const getSocialsSchema = {
-  tags: ["social-links"],
-  summary: "Get all social links",
+  tags: ["Social"],
+  summary: "List all social links",
   response: {
-    200: successResponse(Type.Array(baseSelectSocial)),
+    200: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: z.array(socialOutputSchema),
+    }),
   },
 };
 
 export const getSocialDetailSchema = {
-  tags: ["social-links"],
+  tags: ["Social"],
   summary: "Get social link by ID",
-  params: idParamsSchema,
+  params: socialIdParamsSchema,
   response: {
-    200: successResponse(baseSelectSocial),
-    404: errorResponseSchema,
+    200: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: socialOutputSchema,
+    }),
   },
 };
 
 export const postSocialSchema = {
-  tags: ["social-links"],
-  summary: "Create social link",
-  body: insertSocialSchema,
+  tags: ["Social"],
+  summary: "Create a social link",
+  security: [{ bearerAuth: [] }],
+  body: createSocialBodySchema,
   response: {
-    201: successResponse(baseSelectSocial),
+    201: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: socialOutputSchema,
+    }),
   },
 };
 
 export const patchSocialSchema = {
-  tags: ["social-links"],
-  summary: "Update social link",
-  params: idParamsSchema,
-  body: updateSocialSchema,
+  tags: ["Social"],
+  summary: "Update a social link",
+  security: [{ bearerAuth: [] }],
+  params: socialIdParamsSchema,
+  body: updateSocialBodySchema,
   response: {
-    200: successResponse(baseSelectSocial),
-    404: Type.Object({ success: Type.Boolean(), message: Type.String() }),
+    200: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: socialOutputSchema,
+    }),
   },
 };
 
 export const deleteSocialSchema = {
-  tags: ["social-links"],
-  summary: "Delete social link",
-  params: idParamsSchema,
+  tags: ["Social"],
+  summary: "Delete a social link",
+  security: [{ bearerAuth: [] }],
+  params: socialIdParamsSchema,
   response: {
-    200: successResponse(Type.Optional(baseSelectSocial)),
+    200: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: socialOutputSchema,
+    }),
   },
 };
-
-export type SocialInsert = Static<typeof insertSocialSchema>;
-export type SocialUpdate = Static<typeof updateSocialSchema>;
-export type SocialResponse = Static<typeof baseSelectSocial>;

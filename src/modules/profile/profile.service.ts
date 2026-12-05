@@ -1,69 +1,121 @@
-import { db } from "../../common/configs/db.js";
-import { Error400, Error404 } from "../../common/errors/http-error.js";
-import type { newProfile, UpdateProfile } from "../../common/db/types/index.js";
-import { profiles } from "../../common/db/schema/index.js";
-import { eq } from "drizzle-orm";
+import type { Profile, SocialLink } from "@prisma/client";
+import { prisma } from "../../lib/db.js";
+import { Error400, Error404 } from "../../utils/http-error.js";
+import { omitUndefined } from "../../utils/prisma-helpers.js";
+import type { CreateProfileBody, UpdateProfileBody } from "./profile.schema.js";
+import type { ProfileDTO } from "./profile.type.js";
 
-export const read = async (id?: number) => {
-  if (id) {
-    return await db.query.profiles.findFirst({
-      where: (profiles, { eq }) => eq(profiles.id, id),
-      with: { socialLinks: true },
+type ProfileWithSocialLinks = Profile & { socialLinks?: SocialLink[] };
+
+function formatProfile(profile: ProfileWithSocialLinks): ProfileDTO {
+  const base: ProfileDTO = {
+    id: profile.id,
+    fullName: profile.fullName,
+    roleId: profile.roleId,
+    roleEn: profile.roleEn,
+    level: profile.level,
+    aboutId: profile.aboutId,
+    aboutEn: profile.aboutEn,
+    imageUrl: profile.imageUrl,
+    email: profile.email,
+    location: profile.location,
+    cvUrl: profile.cvUrl,
+    createdAt: profile.createdAt.toISOString(),
+    updatedAt: profile.updatedAt.toISOString(),
+  };
+
+  if (profile.socialLinks !== undefined) {
+    base.socialLinks = profile.socialLinks.map((link) => ({
+      id: link.id,
+      profileId: link.profileId,
+      name: link.name,
+      handle: link.handle,
+      url: link.url,
+      iconName: link.iconName,
+      bgColor: link.bgColor,
+      createdAt: link.createdAt.toISOString(),
+      updatedAt: link.updatedAt.toISOString(),
+    }));
+  }
+
+  return base;
+}
+
+export const profileService = {
+  async read(id?: number): Promise<ProfileDTO | null> {
+    if (id !== undefined) {
+      const found = await prisma.profile.findUnique({
+        where: { id },
+        include: { socialLinks: true },
+      });
+      return found ? formatProfile(found) : null;
+    }
+
+    const first = await prisma.profile.findFirst({
+      include: { socialLinks: true },
     });
-  }
+    return first ? formatProfile(first) : null;
+  },
 
-  return await db.query.profiles.findFirst({
-    with: { socialLinks: true },
-  });
-};
+  async add(payload: CreateProfileBody): Promise<ProfileDTO> {
+    if (payload.id !== undefined && payload.id !== 1) {
+      throw new Error400("Profile is a singleton resource with id = 1");
+    }
 
-export const add = async (payload: newProfile) => {
-  const existingProfile = await db.query.profiles.findFirst();
+    const existing = await prisma.profile.findUnique({
+      where: { id: 1 },
+    });
 
-  if (existingProfile) {
-    throw new Error400(
-      "Profile already exists. You can only have one profile.",
-    );
-  }
+    if (existing) {
+      throw new Error400(
+        "Profile already exists. You can only have one profile.",
+      );
+    }
 
-  const [createdProfile] = await db
-    .insert(profiles)
-    .values(payload)
-    .returning();
+    const { id: _ignoredId, ...rest } = payload;
+    const data = omitUndefined(rest);
 
-  return createdProfile;
-};
+    const created = await prisma.profile.create({
+      data: {
+        id: 1,
+        ...data,
+      },
+    });
 
-export const update = async (id: number, payload: UpdateProfile) => {
-  const existingProfile = await db.query.profiles.findFirst({
-    where: (profiles, { eq }) => eq(profiles.id, id),
-  });
+    return formatProfile(created);
+  },
 
-  if (!existingProfile) {
-    throw new Error404("Profile Not Found!");
-  }
-  const [updatedProfile] = await db
-    .update(profiles)
-    .set(payload)
-    .where(eq(profiles.id, id))
-    .returning();
+  async update(id: number, payload: UpdateProfileBody): Promise<ProfileDTO> {
+    const existing = await prisma.profile.findUnique({
+      where: { id },
+    });
 
-  return updatedProfile;
-};
+    if (!existing) {
+      throw new Error404("Profile not found");
+    }
 
-export const remove = async (id: number) => {
-  const existingProfile = await db.query.profiles.findFirst({
-    where: (profiles, { eq }) => eq(profiles.id, id),
-  });
+    const data = omitUndefined(payload);
+    const updated = await prisma.profile.update({
+      where: { id },
+      data,
+    });
 
-  if (!existingProfile) {
-    throw new Error404("Profile Not Found!");
-  }
+    return formatProfile(updated);
+  },
 
-  const [deletedProfile] = await db
-    .delete(profiles)
-    .where(eq(profiles.id, id))
-    .returning();
+  async remove(id: number): Promise<ProfileDTO> {
+    const existing = await prisma.profile.findUnique({
+      where: { id },
+    });
 
-  return deletedProfile;
+    if (!existing) {
+      throw new Error404("Profile not found");
+    }
+
+    const deleted = await prisma.profile.delete({
+      where: { id },
+    });
+
+    return formatProfile(deleted);
+  },
 };

@@ -1,96 +1,126 @@
-import { Type, type Static } from "@sinclair/typebox";
-import { createInsertSchema, createSelectSchema } from "drizzle-typebox";
-import {
-  profiles,
-  socialLinks as socialLinksTable,
-} from "../../common/db/schema/index.js";
-import { successResponse } from "../../common/utils/successResponse.js";
-import { idParamsSchema } from "../../common/schema/shared.js";
+import { z } from "zod";
 
-const baseSelectProfile = createSelectSchema(profiles, {
-  createdAt: Type.String(),
-});
-const baseSelectSocial = createSelectSchema(socialLinksTable);
-const baseInsertProfile = createInsertSchema(profiles, {
-  id: Type.Optional(Type.Number()),
-  createdAt: Type.Optional(Type.String()),
-  email: Type.String({ format: "email" }),
+export const profileIdParamsSchema = z.object({
+  id: z.coerce.number().int().positive(),
 });
 
-export const profileParamsSchema = Type.Object({
-  id: Type.Number(),
+export type ProfileIdParams = z.infer<typeof profileIdParamsSchema>;
+
+export const createProfileBodySchema = z.object({
+  id: z.number().int().positive().optional(),
+  fullName: z.string().min(1),
+  roleId: z.string().min(1),
+  roleEn: z.string().min(1),
+  email: z.string().email(),
+  level: z.string().nullable().optional(),
+  aboutId: z.string().nullable().optional(),
+  aboutEn: z.string().nullable().optional(),
+  imageUrl: z.string().url().nullable().optional(),
+  location: z.string().nullable().optional(),
+  cvUrl: z.string().url().nullable().optional(),
 });
 
-export const createProfilePayloadSchema = Type.Omit(baseInsertProfile, [
-  "id",
-  "createdAt",
-]);
-export const updateProfilePayloadSchema = Type.Partial(
-  createProfilePayloadSchema,
-);
+export type CreateProfileBody = z.infer<typeof createProfileBodySchema>;
 
-export type CreateProfileBody = Static<typeof createProfilePayloadSchema>;
-export type UpdateProfileBody = Static<typeof updateProfilePayloadSchema>;
+export const updateProfileBodySchema = createProfileBodySchema
+  .omit({ id: true })
+  .partial();
+
+export type UpdateProfileBody = z.infer<typeof updateProfileBodySchema>;
+
+const socialLinkOutputSchema = z.object({
+  id: z.number(),
+  profileId: z.number(),
+  name: z.string(),
+  handle: z.string().nullable(),
+  url: z.string(),
+  iconName: z.string(),
+  bgColor: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export const profileOutputSchema = z.object({
+  id: z.number(),
+  fullName: z.string(),
+  roleId: z.string(),
+  roleEn: z.string(),
+  level: z.string().nullable(),
+  aboutId: z.string().nullable(),
+  aboutEn: z.string().nullable(),
+  imageUrl: z.string().nullable(),
+  email: z.string(),
+  location: z.string().nullable(),
+  cvUrl: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  socialLinks: z.array(socialLinkOutputSchema).optional(),
+});
 
 export const getProfileSchema = {
-  tags: ["profile"],
-  summary: "Get profile detail",
+  tags: ["Profile"],
+  summary: "Get singleton profile",
   response: {
-    200: successResponse(
-      Type.Optional(
-        Type.Intersect([
-          baseSelectProfile,
-          Type.Object({ socialLinks: Type.Array(baseSelectSocial) }),
-        ]),
-      ),
-    ),
-    404: Type.Object({
-      success: Type.Boolean({ default: false }),
-      message: Type.String(),
+    200: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: profileOutputSchema.nullable(),
+    }),
+  },
+};
+
+export const getProfileDetailSchema = {
+  tags: ["Profile"],
+  summary: "Get profile by ID",
+  params: profileIdParamsSchema,
+  response: {
+    200: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: profileOutputSchema,
     }),
   },
 };
 
 export const postProfileSchema = {
-  tags: ["profile"],
-  summary: "Create Profile",
-  body: createProfilePayloadSchema,
+  tags: ["Profile"],
+  summary: "Create singleton profile (id = 1)",
+  security: [{ bearerAuth: [] }],
+  body: createProfileBodySchema,
   response: {
-    201: successResponse(baseSelectProfile),
+    201: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: profileOutputSchema,
+    }),
   },
 };
 
 export const patchProfileSchema = {
-  tags: ["profile"],
-  summary: "Update Profile",
-  params: idParamsSchema,
-  body: updateProfilePayloadSchema,
+  tags: ["Profile"],
+  summary: "Update profile by ID",
+  security: [{ bearerAuth: [] }],
+  params: profileIdParamsSchema,
+  body: updateProfileBodySchema,
   response: {
-    200: successResponse(baseSelectProfile),
-    404: Type.Object({ success: Type.Boolean(), message: Type.String() }),
+    200: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: profileOutputSchema,
+    }),
   },
 };
 
 export const deleteProfileSchema = {
-  tags: ["profile"],
-  summary: "Delete Profile",
-  params: idParamsSchema,
+  tags: ["Profile"],
+  summary: "Delete profile by ID",
+  security: [{ bearerAuth: [] }],
+  params: profileIdParamsSchema,
   response: {
-    200: successResponse(Type.Optional(baseSelectProfile)),
-  },
-};
-export const getProfileDetailSchema = {
-  tags: ["profile"],
-  summary: "Get profile by ID",
-  params: idParamsSchema,
-  response: {
-    200: successResponse(
-      Type.Optional(
-        Type.Intersect([
-          baseSelectProfile,
-          Type.Object({ socialLinks: Type.Array(baseSelectSocial) }),
-        ]),
-      ),
-    ),
+    200: z.object({
+      success: z.literal(true),
+      message: z.string(),
+      data: profileOutputSchema,
+    }),
   },
 };

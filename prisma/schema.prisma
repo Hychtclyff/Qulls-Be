@@ -1,0 +1,325 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Profile {
+  id          Int          @id @default(1)
+  fullName    String       @map("full_name")
+  roleId      String       @map("role_id")
+  roleEn      String       @map("role_en")
+  level       String?
+  aboutId     String?      @map("about_id")
+  aboutEn     String?      @map("about_en")
+  imageUrl    String?      @map("image_url")
+  email       String
+  location    String?
+  cvUrl       String?      @map("cv_url")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+  socialLinks SocialLink[]
+
+  @@map("profiles")
+}
+
+model SocialLink {
+  id        Int      @id @default(autoincrement())
+  profileId Int      @map("profile_id")
+  name      String
+  handle    String?
+  url       String
+  iconName  String   @map("icon_name")
+  bgColor   String?  @map("bg_color")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  profile   Profile  @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@map("social_links")
+}
+
+model SkillCategory {
+  id       Int     @id @default(autoincrement())
+  name     String  @unique
+  iconName String? @map("icon_name")
+  skills   Skill[]
+
+  @@map("skill_categories")
+}
+
+model Skill {
+  id          Int            @id @default(autoincrement())
+  name        String         @unique
+  categoryId  Int?           @map("category_id")
+  iconName    String?        @map("icon_name")
+  imageUrl    String?        @map("image_url")
+  proficiency Int            @default(0)
+  category    SkillCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  projects    ProjectSkill[]
+
+  @@map("skills")
+}
+
+model Experience {
+  id        Int       @id @default(autoincrement())
+  company   String
+  roleId    String    @map("role_id")
+  roleEn    String    @map("role_en")
+  period    String
+  jobType   String?   @map("job_type")
+  logoUrl   String?   @map("logo_url")
+  descId    String?   @map("desc_id")
+  descEn    String?   @map("desc_en")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  projects  Project[]
+
+  @@map("experiences")
+}
+
+model Education {
+  id          Int      @id @default(autoincrement())
+  school      String
+  degreeId    String   @map("degree_id")
+  degreeEn    String   @map("degree_en")
+  logoUrl     String?  @map("logo_url")
+  period      String?
+  descId      String?  @map("desc_id")
+  descEn      String?  @map("desc_en")
+  researchUrl String?  @map("research_url")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("education")
+}
+
+model CertificateIssuer {
+  id             Int             @id @default(autoincrement())
+  name           String          @unique
+  logoUrl        String?         @map("logo_url")
+  certifications Certification[]
+
+  @@map("certificate_issuers")
+}
+
+model Certification {
+  id           Int                @id @default(autoincrement())
+  name         String
+  issuerId     Int?               @map("issuer_id")
+  year         String?
+  url          String?
+  imageUrl     String?            @map("image_url")
+  credentialId String?            @map("credential_id")
+  descId       String?            @map("desc_id")
+  descEn       String?            @map("desc_en")
+  createdAt    DateTime           @default(now()) @map("created_at")
+  updatedAt    DateTime           @updatedAt @map("updated_at")
+  issuer       CertificateIssuer? @relation(fields: [issuerId], references: [id], onDelete: SetNull)
+
+  @@map("certifications")
+}
+
+model Project {
+  id                 Int            @id @default(autoincrement())
+  titleId            String         @map("title_id")
+  titleEn            String         @map("title_en")
+  descId             String?        @map("desc_id")
+  descEn             String?        @map("desc_en")
+  articleContent     String?        @map("article_content")
+  keywords           String[]       @default([])
+  imageUrl           String?        @map("image_url")
+  demoUrl            String?        @map("demo_url")
+  demoVideoUrl       String?        @map("demo_video_url")
+  experienceId       Int?           @map("experience_id")
+  developmentMethods String[]       @default([]) @map("development_methods")
+  repoUrl            String?        @map("repo_url")
+  githubRepoId       String?        @map("github_repo_id")
+  githubStars        Int            @default(0) @map("github_stars")
+  githubForks        Int            @default(0) @map("github_forks")
+  githubLanguage     String?        @map("github_language")
+  githubTopics       String[]       @default([]) @map("github_topics")
+  lastPushedAt       DateTime?      @map("last_pushed_at")
+  isOpenSource       Boolean        @default(true) @map("is_open_source")
+  status             String         @default("Active")
+  progress           Int            @default(0)
+  priority           String         @default("Medium")
+  isFeatured         Boolean        @default(false) @map("is_featured")
+  public             Boolean        @default(true)
+  createdAt          DateTime       @default(now()) @map("created_at")
+  updatedAt          DateTime       @updatedAt @map("updated_at")
+  experience         Experience?    @relation(fields: [experienceId], references: [id], onDelete: SetNull)
+  skills             ProjectSkill[]
+
+  @@map("projects")
+}
+
+model ProjectSkill {
+  projectId Int     @map("project_id")
+  skillId   Int     @map("skill_id")
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  skill     Skill   @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@id([projectId, skillId])
+  @@map("project_skills")
+}
+
+model ContactMessage {
+  id        Int      @id @default(autoincrement())
+  name      String
+  email     String
+  message   String
+  status    String   @default("unread")
+  adminNote String?  @map("admin_note")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("contact_messages")
+}
+
+model IntegrationSetting {
+  id           Int       @id @default(autoincrement())
+  provider     String    @unique
+  isEnabled    Boolean   @default(false) @map("is_enabled")
+  baseUrl      String?   @map("base_url")
+  username     String?
+  database     String?
+  apiKey       String?   @map("api_key")
+  extra        Json?
+  lastSyncedAt DateTime? @map("last_synced_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  @@map("integration_settings")
+}
+
+model Task {
+  id          Int       @id @default(autoincrement())
+  title       String
+  description String?
+  status      String    @default("todo")
+  priority    String    @default("medium")
+  dueDate     DateTime? @map("due_date")
+  odooTaskId  Int?      @unique @map("odoo_task_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@map("tasks")
+}
+
+model Schedule {
+  id          Int      @id @default(autoincrement())
+  title       String
+  description String?
+  startTime   DateTime @map("start_time")
+  endTime       DateTime @map("end_time")
+  category      String   @default("work")
+  googleEventId String?  @unique @map("google_event_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("schedules")
+}
+
+model FinanceAccount {
+  id            Int                  @id @default(autoincrement())
+  name          String
+  type          String               @default("bank")
+  provider      String
+  accountNumber String?              @map("account_number")
+  aliases       String[]             @default([])
+  balance       Float                @default(0)
+  isDefault     Boolean              @default(false) @map("is_default")
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
+  outgoingTxs   FinanceTransaction[] @relation("SourceAccount")
+  incomingTxs   FinanceTransaction[] @relation("DestAccount")
+  recurrings    FinanceRecurring[]
+
+  @@map("finance_accounts")
+}
+
+model FinanceTransaction {
+  id                 Int             @id @default(autoincrement())
+  type               String
+  pillar             String
+  amount             Float
+  description        String
+  transactionDate    DateTime        @default(now()) @map("transaction_date")
+  sourceAccountId    Int?            @map("source_account_id")
+  destAccountId      Int?            @map("dest_account_id")
+  isInternalTransfer Boolean         @default(false) @map("is_internal_transfer")
+  emailMessageId     String?         @unique @map("email_message_id")
+  status             String          @default("confirmed")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+  sourceAccount      FinanceAccount? @relation("SourceAccount", fields: [sourceAccountId], references: [id], onDelete: SetNull)
+  destAccount        FinanceAccount? @relation("DestAccount", fields: [destAccountId], references: [id], onDelete: SetNull)
+
+  @@map("finance_transactions")
+}
+
+model FinanceWishlist {
+  id             Int      @id @default(autoincrement())
+  itemName       String   @map("item_name")
+  estimatedPrice Float    @map("estimated_price")
+  pillar         String   @default("optional")
+  status         String   @default("pending")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@map("finance_wishlists")
+}
+
+model FinanceRecurring {
+  id         Int             @id @default(autoincrement())
+  name       String
+  amount     Float
+  pillar     String          @default("survival")
+  dueDay     Int             @default(1) @map("due_day")
+  accountId  Int?            @map("account_id")
+  lastPaidAt DateTime?       @map("last_paid_at")
+  isActive   Boolean         @default(true) @map("is_active")
+  createdAt  DateTime        @default(now()) @map("created_at")
+  updatedAt  DateTime        @updatedAt @map("updated_at")
+  account    FinanceAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+
+  @@map("finance_recurrings")
+}
+
+model ErrorLog {
+  id         Int      @id @default(autoincrement())
+  source     String   @default("backend")
+  level      String   @default("error")
+  statusCode Int?     @map("status_code")
+  method     String?
+  path       String?
+  message    String
+  stack      String?
+  context    String?
+  resolved   Boolean  @default(false)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([source, resolved])
+  @@map("error_logs")
+}
+
+model VisitorLog {
+  id        Int      @id @default(autoincrement())
+  ipAddress String?  @map("ip_address")
+  userAgent String?  @map("user_agent")
+  device    String   @default("desktop")
+  browser   String?
+  os        String?
+  path      String   @default("/")
+  referrer  String?
+  locale    String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([path])
+  @@map("visitor_logs")
+}

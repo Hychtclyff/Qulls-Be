@@ -1,13 +1,16 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import * as profileService from "./profile.service.js";
-import { res200 } from "../../common/utils/response.js";
-import type { CreateProfileBody, UpdateProfileBody } from "./profile.schema.js";
-import type { idParams } from "../../common/schema/shared.js";
+import { Error404 } from "../../utils/http-error.js";
+import { res200, res201 } from "../../utils/response.js";
+import type {
+  CreateProfileBody,
+  ProfileIdParams,
+  UpdateProfileBody,
+} from "./profile.schema.js";
+import { profileService } from "./profile.service.js";
 
 export const profileController = {
-  index: async (request: FastifyRequest, reply: FastifyReply) => {
+  index: async (_request: FastifyRequest, reply: FastifyReply) => {
     const data = await profileService.read();
-
     if (!data) {
       return res200(reply, "No profile data yet", null);
     }
@@ -15,16 +18,12 @@ export const profileController = {
   },
 
   show: async (
-    request: FastifyRequest<{ Params: idParams }>,
+    request: FastifyRequest<{ Params: ProfileIdParams }>,
     reply: FastifyReply,
   ) => {
-    const { id } = request.params;
-    const data = await profileService.read(id);
-
+    const data = await profileService.read(request.params.id);
     if (!data) {
-      return reply
-        .code(404)
-        .send({ success: false, message: "Profile not found" });
+      throw new Error404("Profile not found");
     }
     return res200(reply, "Profile fetched", data);
   },
@@ -34,37 +33,25 @@ export const profileController = {
     reply: FastifyReply,
   ) => {
     const data = await profileService.add(request.body);
-    return reply.code(201).send({
-      success: true,
-      message: "Profile created",
-      data,
-    });
+    return res201(reply, "Profile created", data);
   },
 
   update: async (
-    request: FastifyRequest<{ Params: idParams; Body: UpdateProfileBody }>,
+    request: FastifyRequest<{
+      Params: ProfileIdParams;
+      Body: UpdateProfileBody;
+    }>,
     reply: FastifyReply,
   ) => {
-    const { id } = request.params;
-
-    const existing = await profileService.read(id);
-    if (!existing) {
-      return reply
-        .code(404)
-        .send({ success: false, message: "Profile not found" });
-    }
-
-    const data = await profileService.update(id, request.body);
+    const data = await profileService.update(request.params.id, request.body);
     return res200(reply, "Profile updated successfully", data);
   },
 
   destroy: async (
-    request: FastifyRequest<{ Params: idParams }>,
+    request: FastifyRequest<{ Params: ProfileIdParams }>,
     reply: FastifyReply,
   ) => {
-    const { id } = request.params;
-    const data = await profileService.remove(id);
-
+    const data = await profileService.remove(request.params.id);
     return res200(reply, "Profile deleted successfully", data);
   },
 };
