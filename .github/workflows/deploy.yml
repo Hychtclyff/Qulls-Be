@@ -21,3 +21,19 @@ jobs:
             docker compose up -d --build
             docker compose exec -T api npx prisma db push --skip-generate
             docker image prune -f
+
+      - name: Notify Discord
+        if: always()
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK" ]; then
+            echo "DISCORD_WEBHOOK_URL secret is not set, skipping Discord notification."
+            exit 0
+          fi
+          if [ "${{ job.status }}" == "success" ]; then
+            MSG="✅ **Deploy Berhasil:** \`${{ github.repository }}\` (\`${{ github.sha }}\`) sudah live di VPS!"
+          else
+            MSG="❌ **Deploy Gagal:** \`${{ github.repository }}\` (\`${{ github.sha }}\`) gagal saat deploy ke VPS!"
+          fi
+          curl -sS -f -H "Content-Type: application/json" -d "{\"content\": \"$MSG\"}" "$DISCORD_WEBHOOK"
