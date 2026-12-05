@@ -131,6 +131,7 @@ model Project {
   articleContent     String?        @map("article_content")
   keywords           String[]       @default([])
   imageUrl           String?        @map("image_url")
+  galleryImages      String[]       @default([]) @map("gallery_images")
   demoUrl            String?        @map("demo_url")
   demoVideoUrl       String?        @map("demo_video_url")
   experienceId       Int?           @map("experience_id")

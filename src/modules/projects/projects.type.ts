@@ -26,6 +26,7 @@ export interface ProjectDTO {
   articleContent: string | null;
   keywords: string[];
   imageUrl: string | null;
+  galleryImages: string[];
   demoUrl: string | null;
   demoVideoUrl: string | null;
   repoUrl: string | null;

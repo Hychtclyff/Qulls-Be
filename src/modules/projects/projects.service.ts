@@ -59,6 +59,7 @@ export function formatProject(project: ProjectWithSkills): ProjectDTO {
     articleContent: project.articleContent ?? null,
     keywords: project.keywords ?? [],
     imageUrl: project.imageUrl,
+    galleryImages: project.galleryImages ?? [],
     demoUrl: project.demoUrl,
     demoVideoUrl: project.demoVideoUrl ?? null,
     repoUrl: project.repoUrl,
