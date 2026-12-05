@@ -18,8 +18,7 @@ jobs:
             set -e
             cd /var/www/api/Qulls-Be
             git pull origin main
-            docker compose up -d --build
-            docker compose exec -T api npx prisma db push --skip-generate
+            docker compose up -d --build --wait
             docker image prune -f
 
       - name: Notify Discord
