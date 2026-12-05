@@ -18,12 +18,28 @@ jobs:
   ci:
     name: Typecheck, Lint, Test & Build
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: test_user
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: app_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U test_user -d app_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     env:
       NODE_ENV: test
+      DATABASE_URL: postgresql://test_user:test_password@localhost:5432/app_test?schema=public
       JWT_SECRET: ci-test-jwt-secret-key-minimum-32-chars
+      INTEGRATIONS_ENCRYPTION_KEY: 12345678901234567890123456789012
       ADMIN_USERNAME: admin
       ADMIN_PASSWORD: ci-admin-password
-      FRONTEND_ORIGIN: http://localhost:3000
+      FRONTEND_ORIGIN: https://qulls.my.id,https://www.qulls.my.id,http://localhost:3000
 
     steps:
       - name: Checkout repository
@@ -40,6 +56,9 @@ jobs:
 
       - name: Generate Prisma Client
         run: npx prisma generate
+
+      - name: Push Prisma schema for tests
+        run: npx prisma db push --skip-generate
 
       - name: TypeScript typecheck
         run: npm run typecheck
