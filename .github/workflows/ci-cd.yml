@@ -106,7 +106,7 @@ jobs:
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
-            cd ${{ vars.VPS_APP_DIR || '/opt/qulls-porto' }}
-            docker compose pull backend
-            docker compose up -d --remove-orphans backend
+            cd /var/www/api
+            git pull origin main
+            docker compose up -d --build
             docker image prune -f

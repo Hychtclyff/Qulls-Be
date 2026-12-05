@@ -11,7 +11,12 @@ export const envSchema = z
       .default("development"),
     DATABASE_URL: z.string().min(1).optional(),
     JWT_SECRET: z.string().min(10, "JWT_SECRET must be at least 10 characters"),
-    FRONTEND_ORIGIN: z.string().min(1).default("http://localhost:3000"),
+    FRONTEND_ORIGIN: z
+      .string()
+      .min(1)
+      .default(
+        "https://qulls.my.id,https://www.qulls.my.id,http://localhost:3000",
+      ),
     ADMIN_USERNAME: z.string().min(1).default("admin"),
     ADMIN_PASSWORD: z.string().min(6).optional(),
     ADMIN_PASSWORD_HASH: z.string().min(10).optional(),

@@ -22,5 +22,5 @@ COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 
-EXPOSE 8080
+EXPOSE 4000
 CMD ["sh", "-c", "npx prisma db push --skip-generate && node dist/server.js"]
