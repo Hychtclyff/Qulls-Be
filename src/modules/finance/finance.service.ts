@@ -16,6 +16,49 @@ import type {
   UpdateWishlistBody,
 } from "./finance.schema.js";
 
+const PROVIDER_ALIAS_PRESETS: Record<string, string[]> = {
+  gopay: ["gopay", "go-pay", "gopay customer", "dompet gopay"],
+  ovo: ["ovo", "ovo cash"],
+  dana: ["dana", "saldo dana", "dana indonesia"],
+  shopeepay: ["shopeepay", "shopee pay", "spay"],
+  linkaja: ["linkaja", "link aja"],
+  bca: ["bca", "bank bca", "mbca", "blu"],
+  mandiri: ["mandiri", "bank mandiri", "livin"],
+  bri: ["bri", "bank bri", "brimo"],
+  bni: ["bni", "bank bni", "wondr"],
+  seabank: ["seabank", "sea bank"],
+  jago: ["jago", "bank jago"],
+  bsi: ["bsi", "bank syariah indonesia"],
+};
+
+function buildAutoAccountAliases(
+  provider: string,
+  name: string,
+  accountNumber: string | null | undefined,
+  customAliases: string[] = [],
+): string[] {
+  const providerKey = provider.trim().toLowerCase();
+  const preset = Object.entries(PROVIDER_ALIAS_PRESETS).find(([key]) =>
+    providerKey.includes(key),
+  )?.[1] ?? [providerKey];
+
+  const cleanNum = (accountNumber ?? "").replace(/\D/g, "");
+  const numberTokens =
+    cleanNum.length >= 4 ? [cleanNum, cleanNum.slice(-4)] : [];
+
+  return Array.from(
+    new Set(
+      [
+        ...customAliases.map((a) => a.trim().toLowerCase()),
+        name.trim().toLowerCase(),
+        providerKey,
+        ...preset,
+        ...numberTokens,
+      ].filter((t) => t.length >= 2),
+    ),
+  );
+}
+
 async function applyBalanceImpact(
   tx: Prisma.TransactionClient,
   record: {
@@ -126,13 +169,19 @@ export const financeService = {
   },
 
   async createAccount(payload: CreateAccountBody) {
+    const autoAliases = buildAutoAccountAliases(
+      payload.provider,
+      payload.name,
+      payload.accountNumber,
+      payload.aliases,
+    );
     return prisma.financeAccount.create({
       data: {
         name: payload.name,
         type: payload.type,
         provider: payload.provider,
         accountNumber: payload.accountNumber ?? null,
-        aliases: payload.aliases,
+        aliases: autoAliases,
         balance: payload.balance,
         isDefault: payload.isDefault,
       },
@@ -142,9 +191,24 @@ export const financeService = {
   async updateAccount(id: number, payload: UpdateAccountBody) {
     const existing = await prisma.financeAccount.findUnique({ where: { id } });
     if (!existing) throw new Error404("Account not found");
+    const nextProvider = payload.provider ?? existing.provider;
+    const nextName = payload.name ?? existing.name;
+    const nextNumber =
+      payload.accountNumber !== undefined
+        ? payload.accountNumber
+        : existing.accountNumber;
+    const nextAliases = buildAutoAccountAliases(
+      nextProvider,
+      nextName,
+      nextNumber,
+      payload.aliases ?? existing.aliases,
+    );
     return prisma.financeAccount.update({
       where: { id },
-      data: omitUndefined(payload),
+      data: {
+        ...omitUndefined(payload),
+        aliases: nextAliases,
+      },
     });
   },
 
@@ -504,6 +568,140 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
       await tx.financeTransaction.delete({ where: { id } });
       return { id };
     });
+  },
+
+  async analyzeInternalTransfers() {
+    const [accounts, candidates] = await Promise.all([
+      prisma.financeAccount.findMany({ orderBy: { id: "asc" } }),
+      prisma.financeTransaction.findMany({
+        where: { isInternalTransfer: false },
+        orderBy: { transactionDate: "desc" },
+      }),
+    ]);
+
+    const accountTokens = (acc: (typeof accounts)[number]) =>
+      [
+        acc.name.toLowerCase(),
+        acc.provider.toLowerCase(),
+        ...(acc.accountNumber ? [acc.accountNumber.toLowerCase()] : []),
+        ...acc.aliases.map((a) => a.toLowerCase()),
+      ].filter((t) => t.length >= 2);
+
+    const findMatchingAccounts = (descLower: string) => {
+      const hits: { acc: (typeof accounts)[number]; idx: number }[] = [];
+      for (const acc of accounts) {
+        let bestIdx = Number.POSITIVE_INFINITY;
+        for (const tok of accountTokens(acc)) {
+          const pos = descLower.indexOf(tok);
+          if (pos !== -1 && pos < bestIdx) bestIdx = pos;
+        }
+        if (bestIdx < Number.POSITIVE_INFINITY) {
+          hits.push({ acc, idx: bestIdx });
+        }
+      }
+      return hits.sort((a, b) => a.idx - b.idx).map((h) => h.acc);
+    };
+
+    const converted: {
+      id: number;
+      description: string;
+      amount: number;
+      fromAccount: string;
+      toAccount: string;
+    }[] = [];
+
+    const transferKeywordRegex =
+      /\b(transfer|tf|topup|top up|isi saldo|pindah|va|virtual account)\b/i;
+
+    for (const item of candidates) {
+      const descLower = item.description.toLowerCase();
+      const matched = findMatchingAccounts(descLower);
+      const hasTransferHint = transferKeywordRegex.test(descLower);
+
+      let sourceAcc =
+        accounts.find((a) => a.id === item.sourceAccountId) ?? null;
+      let destAcc = accounts.find((a) => a.id === item.destAccountId) ?? null;
+
+      if (!sourceAcc && matched.length >= 1) {
+        sourceAcc = matched[0];
+      }
+      if (!destAcc) {
+        const otherMatch = matched.find((m) => m.id !== sourceAcc?.id);
+        if (
+          otherMatch &&
+          (hasTransferHint || matched.length >= 2 || item.sourceAccountId)
+        ) {
+          destAcc = otherMatch;
+        }
+      }
+
+      if (sourceAcc && destAcc && sourceAcc.id !== destAcc.id) {
+        await prisma.$transaction(async (tx) => {
+          await applyBalanceImpact(tx, item, -1);
+          const updated = await tx.financeTransaction.update({
+            where: { id: item.id },
+            data: {
+              type: "transfer",
+              pillar: "neutral",
+              isInternalTransfer: true,
+              sourceAccountId: sourceAcc.id,
+              destAccountId: destAcc.id,
+            },
+          });
+          await applyBalanceImpact(tx, updated, 1);
+        });
+
+        converted.push({
+          id: item.id,
+          description: item.description,
+          amount: item.amount,
+          fromAccount: sourceAcc.name,
+          toAccount: destAcc.name,
+        });
+      }
+    }
+
+    // Detect potential same-amount expense + income pairs within 24 hours on different accounts
+    const convertedIds = new Set(converted.map((c) => c.id));
+    const remaining = candidates.filter((c) => !convertedIds.has(c.id));
+    const expenses = remaining.filter((c) => c.type === "expense");
+    const incomes = remaining.filter((c) => c.type === "income");
+    const potentialPairs: {
+      expenseId: number;
+      incomeId: number;
+      amount: number;
+      expenseDesc: string;
+      incomeDesc: string;
+    }[] = [];
+
+    for (const exp of expenses) {
+      const expTime = exp.transactionDate.getTime();
+      const pair = incomes.find(
+        (inc) =>
+          inc.amount === exp.amount &&
+          Math.abs(inc.transactionDate.getTime() - expTime) <=
+            24 * 60 * 60 * 1000 &&
+          (exp.sourceAccountId ?? exp.destAccountId) !==
+            (inc.destAccountId ?? inc.sourceAccountId),
+      );
+      if (pair) {
+        potentialPairs.push({
+          expenseId: exp.id,
+          incomeId: pair.id,
+          amount: exp.amount,
+          expenseDesc: exp.description,
+          incomeDesc: pair.description,
+        });
+      }
+    }
+
+    return {
+      scanned: candidates.length,
+      convertedCount: converted.length,
+      converted,
+      potentialPairsCount: potentialPairs.length,
+      potentialPairs,
+    };
   },
 
   async listWishlists() {

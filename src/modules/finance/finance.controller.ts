@@ -76,6 +76,14 @@ export const financeController = {
     return res201(reply, "Transaction parsed and recorded", data);
   },
 
+  analyzeInternalTransfers: async (
+    _request: FastifyRequest,
+    reply: FastifyReply,
+  ) => {
+    const data = await financeService.analyzeInternalTransfers();
+    return res200(reply, "Existing transactions analyzed", data);
+  },
+
   updateTransaction: async (
     request: FastifyRequest<{
       Params: { id: number };

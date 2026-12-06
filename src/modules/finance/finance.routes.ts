@@ -70,6 +70,11 @@ export async function financeRoutes(app: FastifyInstance) {
     { preHandler: [requireAuth], schema: { body: quickParseBodySchema } },
     financeController.quickParse,
   );
+  server.post(
+    `${prefix}/transactions/analyze-internal`,
+    { preHandler: [requireAuth] },
+    financeController.analyzeInternalTransfers,
+  );
   server.patch(
     `${prefix}/transactions/:id`,
     {
