@@ -100,6 +100,9 @@ function matchOwnedAccountInLine(
   return null;
 }
 
+const PAGE_NOISE_REGEX =
+  /(?:--\s*\d+\s+of\s+\d+\s*--|^(?:halaman|page)\s+\d+|www\.bankbsi\.co\.id|bank syariah indonesia|otoritas jasa keuangan|peserta penjaminan|ringkasan transaksi|saldo bulan lalu|saldo awal|saldo akhir|date\s*&\s*time|detail transaksi|no\.?\s*reff)/i;
+
 function parsePdfLinesHeuristic(
   text: string,
   ownedAccounts: OwnedAccountLite[],
@@ -113,18 +116,27 @@ function parsePdfLinesHeuristic(
     /^(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+\d{4})\b(.*)$/i;
 
   let currentAccount: OwnedAccountLite | null = null;
+  let inPageFooter = false;
   const grouped: {
     date: string;
     body: string;
     account: OwnedAccountLite | null;
   }[] = [];
+
   for (const line of lines) {
     const detectedAcc = matchOwnedAccountInLine(line, ownedAccounts);
-    const m = dateLineStart.exec(line);
-    if (!m && detectedAcc) {
+    if (detectedAcc && !dateLineStart.test(line)) {
       currentAccount = detectedAcc;
     }
+
+    if (PAGE_NOISE_REGEX.test(line)) {
+      inPageFooter = true;
+      continue;
+    }
+
+    const m = dateLineStart.exec(line);
     if (m) {
+      inPageFooter = false;
       const normalized = normalizeDateToken(m[1]!);
       if (normalized) {
         grouped.push({
@@ -135,24 +147,31 @@ function parsePdfLinesHeuristic(
         continue;
       }
     }
-    if (grouped.length > 0) {
-      // Skip obvious page footers
-      if (!/^(halaman|page)\s+\d+/i.test(line)) {
-        grouped[grouped.length - 1]!.body += ` ${line}`;
-      }
+
+    if (!inPageFooter && grouped.length > 0) {
+      grouped[grouped.length - 1]!.body += ` ${line}`;
     }
   }
 
   const rows: ParsedPdfStatementRow[] = [];
+  // Match formatted currency amounts ONLY (must have thousand separators like 50,000.00 / 50.000 or explicit Rp/IDR)
+  // so bare account/reference/phone numbers like 7275988795 are never mistaken for money.
   const moneyRegex =
-    /(?:(?:rp|idr)\.?\s*)?(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{2})?|\d{4,}(?:[.,]\d{2})?)/gi;
+    /(?:(?:rp|idr)\.?\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})?|\d+(?:[.,]\d{2}))|\b(\d{1,3}(?:,\d{3})+\.\d{2}|\d{1,3}(?:\.\d{3})+,\d{2}|\d{1,3}(?:[.,]\d{3})+)\b)/gi;
 
   for (const entry of grouped) {
-    const body = entry.body.trim();
-    if (!body) continue;
+    const cleanedBody = entry.body
+      .split(/--\s*\d+\s+of\s+\d+\s*--/i)[0]!
+      .trim();
+    if (!cleanedBody) continue;
+    if (
+      /^(saldo awal|saldo akhir|saldo bulan lalu|total )/i.test(cleanedBody)
+    ) {
+      continue;
+    }
 
-    const moneyMatches = [...body.matchAll(moneyRegex)]
-      .map((m) => parseMonetaryToken(m[1]!))
+    const moneyMatches = [...cleanedBody.matchAll(moneyRegex)]
+      .map((m) => parseMonetaryToken(m[1] ?? m[2] ?? ""))
       .filter((n) => n >= 100);
 
     if (moneyMatches.length === 0) continue;
@@ -165,12 +184,14 @@ function parsePdfLinesHeuristic(
 
     const isCredit =
       /\b(cr|credit|kredit|masuk|setor|bunga|bagi hasil|terima)\b/i.test(
-        body,
-      ) && !/\b(db|debit|debet|keluar|tarik)\b/i.test(body);
+        cleanedBody,
+      ) &&
+      !/\b(db|debit|debet|keluar|tarik|pemindahbukuan)\b/i.test(cleanedBody);
 
-    const description = body
+    const description = cleanedBody
       .replace(moneyRegex, "")
-      .replace(/\b(DB|CR|DEBIT|KREDIT)\b/gi, "")
+      .replace(/\b(DB|CR|DEBIT|KREDIT|0\.00|0,00)\b/gi, "")
+      .replace(/\b\d{2}:\d{2}(?::\d{2})?\b/g, "")
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 480);
