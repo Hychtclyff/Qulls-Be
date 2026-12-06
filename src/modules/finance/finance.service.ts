@@ -18,10 +18,10 @@ import type {
 } from "./finance.schema.js";
 
 const PROVIDER_ALIAS_PRESETS: Record<string, string[]> = {
-  gopay: ["gopay", "go-pay", "gopay customer", "dompet gopay"],
+  gopay: ["gopay", "go-pay", "gopay customer", "dompet gopay", "gpy"],
   ovo: ["ovo", "ovo cash"],
   dana: ["dana", "saldo dana", "dana indonesia"],
-  shopeepay: ["shopeepay", "shopee pay", "spay"],
+  shopeepay: ["shopeepay", "shopee pay", "spay", "shopeepayh2h"],
   linkaja: ["linkaja", "link aja"],
   bca: ["bca", "bank bca", "mbca", "blu"],
   mandiri: ["mandiri", "bank mandiri", "livin"],
@@ -31,6 +31,29 @@ const PROVIDER_ALIAS_PRESETS: Record<string, string[]> = {
   jago: ["jago", "bank jago"],
   bsi: ["bsi", "bank syariah indonesia"],
 };
+
+const GENERIC_BANK_TOKENS = new Set([
+  "bsi",
+  "bank syariah indonesia",
+  "bca",
+  "bank bca",
+  "mbca",
+  "blu",
+  "mandiri",
+  "bank mandiri",
+  "livin",
+  "bri",
+  "bank bri",
+  "brimo",
+  "bni",
+  "bank bni",
+  "wondr",
+  "seabank",
+  "sea bank",
+  "jago",
+  "bank jago",
+  "bank",
+]);
 
 function buildAutoAccountAliases(
   provider: string,
@@ -62,6 +85,49 @@ function buildAutoAccountAliases(
 
 const MERCHANT_OR_FOOD_GUARD_REGEX =
   /\b(warung|rumah makan|resto|restoran|cafe|kafe|kopi|coffee|bakso|mie|nasi|ayam|soto|sate|gofood|grabfood|shopeefood|qris|merchant|indomaret|alfamart|supermarket|minimarket|toko|laundry|parkir|bensin|spbu|pertamina)\b/i;
+
+const NON_TRANSFER_GUARD_REGEX =
+  /\b(biaya|admin|administrasi|notifikasi sms|purchase|pembelian|pembayaran pokok|sewa musy|angsuran|cicilan|multiposting|uang saku|gaji|salary)\b|\.fee\d+/i;
+
+function stripSourceTagPrefix(text: string): string {
+  return text.replace(/^\[[^\]]+\]\s*/g, "").trim();
+}
+
+function getStrictDestinationTokens(acc: {
+  name: string;
+  type: string;
+  provider: string;
+  accountNumber: string | null;
+  aliases: string[];
+}): string[] {
+  const cleanNum = (acc.accountNumber ?? "").replace(/\D/g, "");
+  const nameLower = acc.name.trim().toLowerCase();
+  const specificAliases = acc.aliases
+    .map((a) => a.trim().toLowerCase())
+    .filter((a) => {
+      if (a.length < 2) return false;
+      if (acc.type === "ewallet") return true;
+      return !GENERIC_BANK_TOKENS.has(a) && !/^\d{1,5}$/.test(a);
+    });
+
+  const tokens = [
+    ...(nameLower.length >= 4 && !GENERIC_BANK_TOKENS.has(nameLower)
+      ? [nameLower]
+      : []),
+    ...(cleanNum.length >= 6 ? [cleanNum] : []),
+    ...specificAliases,
+  ];
+
+  if (acc.type === "ewallet") {
+    const providerKey = acc.provider.trim().toLowerCase();
+    const preset = Object.entries(PROVIDER_ALIAS_PRESETS).find(([key]) =>
+      providerKey.includes(key),
+    )?.[1];
+    if (preset) tokens.push(...preset);
+  }
+
+  return Array.from(new Set(tokens.filter((t) => t.length >= 2)));
+}
 
 const EXPLICIT_SELF_TOPUP_REGEX =
   /\b(topup|top up|isi saldo|pindah saldo|rekening sendiri)\b/i;
@@ -261,8 +327,13 @@ export const financeService = {
     let destAccountId = payload.destAccountId ?? null;
 
     // Smart detection: if description mentions a destination owned e-wallet/bank on topup/transfer
-    const lowerDesc = payload.description.toLowerCase();
+    const lowerDesc = stripSourceTagPrefix(payload.description).toLowerCase();
+    const isNonTransfer =
+      NON_TRANSFER_GUARD_REGEX.test(lowerDesc) ||
+      (MERCHANT_OR_FOOD_GUARD_REGEX.test(lowerDesc) &&
+        !EXPLICIT_SELF_TOPUP_REGEX.test(lowerDesc));
     const isTransferKeyword =
+      !isNonTransfer &&
       /\b(transfer|tf|topup|top up|isi saldo|pindah saldo|tarik tunai)\b/.test(
         lowerDesc,
       );
@@ -270,13 +341,8 @@ export const financeService = {
     if (!destAccountId && isTransferKeyword) {
       const matchedDest = allAccounts.find((acc) => {
         if (acc.id === sourceAccountId) return false;
-        const tokens = [
-          acc.name.toLowerCase(),
-          acc.provider.toLowerCase(),
-          ...(acc.accountNumber ? [acc.accountNumber.toLowerCase()] : []),
-          ...acc.aliases.map((a) => a.toLowerCase()),
-        ];
-        return tokens.some((tok) => tok.length >= 2 && lowerDesc.includes(tok));
+        const tokens = getStrictDestinationTokens(acc);
+        return tokens.some((tok) => findTokenWordIndex(lowerDesc, tok) !== -1);
       });
       if (matchedDest) {
         destAccountId = matchedDest.id;
@@ -612,19 +678,11 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
       }),
     ]);
 
-    const accountTokens = (acc: (typeof accounts)[number]) =>
-      [
-        acc.name.toLowerCase(),
-        acc.provider.toLowerCase(),
-        ...(acc.accountNumber ? [acc.accountNumber.toLowerCase()] : []),
-        ...acc.aliases.map((a) => a.toLowerCase()),
-      ].filter((t) => t.length >= 2);
-
-    const findMatchingAccounts = (descLower: string) => {
+    const findMatchingDestinationAccounts = (descLower: string) => {
       const hits: { acc: (typeof accounts)[number]; idx: number }[] = [];
       for (const acc of accounts) {
         let bestIdx = Number.POSITIVE_INFINITY;
-        for (const tok of accountTokens(acc)) {
+        for (const tok of getStrictDestinationTokens(acc)) {
           const pos = findTokenWordIndex(descLower, tok);
           if (pos !== -1 && pos < bestIdx) bestIdx = pos;
         }
@@ -632,7 +690,14 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
           hits.push({ acc, idx: bestIdx });
         }
       }
-      return hits.sort((a, b) => a.idx - b.idx).map((h) => h.acc);
+      // Prefer e-wallet destination matches before bank account number matches when both appear (e.g. GPY-MB-UBP / SHOPEEPAYH2H)
+      return hits
+        .sort((a, b) => {
+          if (a.acc.type === "ewallet" && b.acc.type !== "ewallet") return -1;
+          if (a.acc.type !== "ewallet" && b.acc.type === "ewallet") return 1;
+          return a.idx - b.idx;
+        })
+        .map((h) => h.acc);
     };
 
     const converted: {
@@ -644,28 +709,35 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
     }[] = [];
 
     const transferKeywordRegex =
-      /\b(transfer|tf|topup|top up|isi saldo|pindah|va|virtual account)\b/i;
+      /\b(transfer|tf|topup|top up|isi saldo|pindah|va|virtual account|pemindahbukuan|gpy|shopeepayh2h)\b/i;
 
     for (const item of candidates) {
-      const descLower = item.description.toLowerCase();
+      // Never convert income rows into internal transfers via description token guessing;
+      // cross-account income+expense pairs are reported in potentialPairs / handled on import.
+      if (item.type === "income") continue;
+
+      const descLower = stripSourceTagPrefix(item.description).toLowerCase();
+      if (NON_TRANSFER_GUARD_REGEX.test(descLower)) continue;
+
       const isMerchantPayment =
         MERCHANT_OR_FOOD_GUARD_REGEX.test(descLower) &&
         !EXPLICIT_SELF_TOPUP_REGEX.test(descLower);
       if (isMerchantPayment) continue;
 
-      const matched = findMatchingAccounts(descLower);
       const hasTransferHint = transferKeywordRegex.test(descLower);
+      if (!hasTransferHint) continue;
 
-      let sourceAcc =
+      const matched = findMatchingDestinationAccounts(descLower);
+
+      const sourceAcc =
         accounts.find((a) => a.id === item.sourceAccountId) ?? null;
       let destAcc = accounts.find((a) => a.id === item.destAccountId) ?? null;
 
-      if (!sourceAcc && matched.length >= 1) {
-        sourceAcc = matched[0] ?? null;
-      }
+      if (!sourceAcc) continue;
+
       if (!destAcc) {
-        const otherMatch = matched.find((m) => m.id !== sourceAcc?.id);
-        if (otherMatch && (hasTransferHint || matched.length >= 2)) {
+        const otherMatch = matched.find((m) => m.id !== sourceAcc.id);
+        if (otherMatch) {
           destAcc = otherMatch;
         }
       }
