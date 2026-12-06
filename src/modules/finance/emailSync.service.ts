@@ -13,15 +13,39 @@ import { financeService } from "./finance.service.js";
 
 const BANK_DOMAINS = [
   "bca.co.id",
+  "bcadigital.co.id",
+  "blu.id",
   "bni.co.id",
+  "bri.co.id",
   "mandiri.co.id",
+  "bankmandiri.co.id",
   "btn.co.id",
   "bankbsi.co.id",
+  "bsi.co.id",
+  "seabank.co.id",
+  "jago.com",
+  "bankjago.com",
+  "cimbniaga.co.id",
+  "permata.co.id",
+  "permatabank.com",
+  "ocbc.id",
+  "ocbcnisp.com",
+  "jenius.com",
+  "btpn.com",
+  "danamon.co.id",
+  "maybank.co.id",
+  "bankmega.com",
+  "allobank.com",
+  "superbank.id",
+  "linebank.co.id",
   "gojek.com",
   "gopay.co.id",
   "ovo.id",
   "shopee.co.id",
+  "shopeepay.co.id",
   "dana.id",
+  "linkaja.id",
+  "flip.id",
   "google.com",
 ];
 
@@ -60,13 +84,26 @@ function htmlToText(html: string): string {
 }
 
 function extractAmountFromEmail(text: string): number {
-  const rpMatch = /(?:rp|idr)\.?\s*([0-9][0-9.,]+)/i.exec(text);
-  if (rpMatch?.[1]) {
-    const cleaned = rpMatch[1].replace(/,\d{2}$/, "").replace(/[.,]/g, "");
+  const rpMatch =
+    /(?:rp|idr)\.?\s*([0-9][0-9.,]*)(?:\s*,-)?|(?:nominal|jumlah|total|amount|sebesar)\s*[:-]?\s*(?:rp|idr)?\.?\s*([0-9][0-9.,]+)/i.exec(
+      text,
+    );
+  const raw = rpMatch?.[1] ?? rpMatch?.[2];
+  if (raw) {
+    const cleaned = raw.replace(/[.,]\d{2}$/, "").replace(/[.,]/g, "");
     const num = Number(cleaned);
     if (Number.isFinite(num) && num >= 100) return num;
   }
   return 0;
+}
+
+function toJakartaYmd(date: Date): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
 }
 
 async function classifyBatchWithGemini(
@@ -92,8 +129,8 @@ async function classifyBatchWithGemini(
     const emailsCompact = candidates.map((c) => ({
       idx: c.idx,
       from: c.fromAddr,
-      subject: c.subject.slice(0, 100),
-      snippet: c.snippet.slice(0, 260),
+      subject: c.subject.slice(0, 140),
+      snippet: c.snippet.slice(0, 900),
     }));
 
     const prompt = `Classify these Indonesian bank/e-wallet notification emails into JSON array.
@@ -183,15 +220,17 @@ export const emailSyncService = {
       );
     }
 
-    const sinceDateObj = options?.sinceDate
-      ? new Date(`${options.sinceDate}T00:00:00`)
-      : new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    const sinceYmd =
+      options?.sinceDate ||
+      toJakartaYmd(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
+    const untilYmd = options?.untilDate;
+    const sinceDateObj = new Date(`${sinceYmd}T00:00:00+07:00`);
     if (Number.isNaN(sinceDateObj.getTime())) {
       throw new AppError("Format tanggal mulai (sinceDate) tidak valid", 400);
     }
 
-    const untilDateObj = options?.untilDate
-      ? new Date(`${options.untilDate}T23:59:59`)
+    const untilDateObj = untilYmd
+      ? new Date(`${untilYmd}T23:59:59+07:00`)
       : undefined;
 
     const imap = new ImapFlow({
@@ -220,15 +259,22 @@ export const emailSyncService = {
       const candidates: TempEmailCandidate[] = [];
 
       try {
+        // Expand IMAP date-only search by -1/+2 days to avoid UTC vs WIB+7 boundary misses,
+        // then filter strictly by Asia/Jakarta date below. Searches both READ and UNREAD emails.
+        const imapSince = new Date(
+          sinceDateObj.getTime() - 24 * 60 * 60 * 1000,
+        );
         const searchCriteria: { since: Date; before?: Date } = {
-          since: sinceDateObj,
+          since: imapSince,
         };
         if (untilDateObj && !Number.isNaN(untilDateObj.getTime())) {
-          searchCriteria.before = new Date(untilDateObj.getTime() + 1000);
+          searchCriteria.before = new Date(
+            untilDateObj.getTime() + 48 * 60 * 60 * 1000,
+          );
         }
 
         const uids = await imap.search(searchCriteria, { uid: true });
-        const recentUids = Array.isArray(uids) ? uids.slice(-60) : [];
+        const recentUids = Array.isArray(uids) ? uids.slice(-150) : [];
 
         for await (const msg of imap.fetch(
           recentUids,
@@ -242,12 +288,17 @@ export const emailSyncService = {
           );
           if (!isBankEmail || !msg.source) continue;
 
-          scanned += 1;
           const parsed = await simpleParser(msg.source);
+          const msgDate = parsed.date ?? new Date();
+          const msgYmd = toJakartaYmd(msgDate);
+          if (msgYmd < sinceYmd) continue;
+          if (untilYmd && msgYmd > untilYmd) continue;
+
+          scanned += 1;
           const messageId =
             parsed.messageId || `imap-${cfg.user}-${String(msg.uid)}`;
 
-          // Dedup BEFORE staging for AI so zero tokens are spent on old emails
+          // Dedup BEFORE staging for AI so read/already-synced emails never duplicate
           const exists = await prisma.financeTransaction.findUnique({
             where: { emailMessageId: messageId },
             select: { id: true },
@@ -264,7 +315,7 @@ export const emailSyncService = {
           const compactSnippet = bodyText
             .replace(/\s+/g, " ")
             .trim()
-            .slice(0, 320);
+            .slice(0, 1200);
           const regexAmount = extractAmountFromEmail(`${subject} ${bodyText}`);
 
           candidates.push({
@@ -273,7 +324,7 @@ export const emailSyncService = {
             fromAddr,
             subject,
             snippet: compactSnippet,
-            dateIso: (parsed.date ?? new Date()).toISOString(),
+            dateIso: msgDate.toISOString(),
             regexAmount,
           });
         }
@@ -321,9 +372,11 @@ export const emailSyncService = {
 
         const lower = `${item.subject} ${item.snippet}`.toLowerCase();
         const matchedAccounts = ownedAccounts.filter((acc) => {
+          const cleanNum = (acc.accountNumber ?? "").replace(/\D/g, "");
           const tokens = [
             acc.name.toLowerCase(),
             acc.provider.toLowerCase(),
+            ...(cleanNum.length >= 4 ? [cleanNum, cleanNum.slice(-4)] : []),
             ...acc.aliases.map((a) => a.toLowerCase()),
           ];
           return tokens.some((tok) => tok.length >= 2 && lower.includes(tok));
