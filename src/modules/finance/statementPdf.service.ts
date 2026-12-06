@@ -154,10 +154,9 @@ function parsePdfLinesHeuristic(
   }
 
   const rows: ParsedPdfStatementRow[] = [];
-  // Match formatted currency amounts ONLY (must have thousand separators like 50,000.00 / 50.000 or explicit Rp/IDR)
-  // so bare account/reference/phone numbers like 7275988795 are never mistaken for money.
+  // Match formatted currency amounts including 0.00 / 0,00 so 3-column [Debit, Kredit, Saldo] rows are parsed positionally.
   const moneyRegex =
-    /(?:(?:rp|idr)\.?\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})?|\d+(?:[.,]\d{2}))|\b(\d{1,3}(?:,\d{3})+\.\d{2}|\d{1,3}(?:\.\d{3})+,\d{2}|\d{1,3}(?:[.,]\d{3})+)\b)/gi;
+    /(?:(?:rp|idr)\.?\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})?|\d+(?:[.,]\d{2}))|\b(\d{1,3}(?:,\d{3})+\.\d{2}|\d{1,3}(?:\.\d{3})+,\d{2}|\d{1,3}(?:[.,]\d{3})+|0[.,]00)\b)/gi;
 
   for (const entry of grouped) {
     const cleanedBody = entry.body
@@ -170,23 +169,42 @@ function parsePdfLinesHeuristic(
       continue;
     }
 
-    const moneyMatches = [...cleanedBody.matchAll(moneyRegex)]
-      .map((m) => parseMonetaryToken(m[1] ?? m[2] ?? ""))
-      .filter((n) => n >= 100);
+    const allAmounts = [...cleanedBody.matchAll(moneyRegex)].map((m) =>
+      parseMonetaryToken(m[1] ?? m[2] ?? ""),
+    );
 
-    if (moneyMatches.length === 0) continue;
+    let amount = 0;
+    let detectedType: "income" | "expense" | null = null;
 
-    // In BSI / bank e-statements, lines often end with [Amount] [RunningBalance]
-    const amount =
-      moneyMatches.length >= 2
-        ? moneyMatches[moneyMatches.length - 2]!
-        : moneyMatches[0]!;
+    // 3-column BSI format: [Debit, Kredit, Saldo] -> ignore Saldo (last column)
+    if (allAmounts.length >= 3) {
+      const debit = allAmounts[allAmounts.length - 3]!;
+      const credit = allAmounts[allAmounts.length - 2]!;
+      if (debit >= 100 && credit === 0) {
+        amount = debit;
+        detectedType = "expense";
+      } else if (credit >= 100 && debit === 0) {
+        amount = credit;
+        detectedType = "income";
+      }
+    }
+
+    if (amount < 100) {
+      const nonZero = allAmounts.filter((n) => n >= 100);
+      if (nonZero.length === 0) continue;
+      // 2-column [Amount, Saldo] or 1-column [Amount]
+      amount = nonZero.length >= 2 ? nonZero[nonZero.length - 2]! : nonZero[0]!;
+    }
 
     const isCredit =
-      /\b(cr|credit|kredit|masuk|setor|bunga|bagi hasil|terima)\b/i.test(
-        cleanedBody,
-      ) &&
-      !/\b(db|debit|debet|keluar|tarik|pemindahbukuan)\b/i.test(cleanedBody);
+      detectedType !== null
+        ? detectedType === "income"
+        : /\b(cr|credit|kredit|masuk|setor|bunga|bagi hasil|terima)\b/i.test(
+            cleanedBody,
+          ) &&
+          !/\b(db|debit|debet|keluar|tarik|pemindahbukuan)\b/i.test(
+            cleanedBody,
+          );
 
     const description = cleanedBody
       .replace(moneyRegex, "")
