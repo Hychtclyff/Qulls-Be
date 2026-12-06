@@ -393,16 +393,18 @@ export const financeService = {
 
     if (!destAccountId && isTransferKeyword) {
       const ewalletKeyword = detectEwalletProviderByKeyword(lowerDesc);
-      const matchedEwallet = ewalletKeyword
-        ? allAccounts.find(
-            (acc) =>
-              acc.id !== sourceAccountId &&
-              acc.type === "ewallet" &&
-              (acc.provider.toLowerCase().includes(ewalletKeyword) ||
-                acc.name.toLowerCase().includes(ewalletKeyword)) &&
-              !isForeignEwalletPhoneTopup(lowerDesc, acc),
-          )
-        : undefined;
+      const isTopupAdminFee = Boolean(ewalletKeyword) && payload.amount <= 2500;
+      const matchedEwallet =
+        ewalletKeyword && !isTopupAdminFee
+          ? allAccounts.find(
+              (acc) =>
+                acc.id !== sourceAccountId &&
+                acc.type === "ewallet" &&
+                (acc.provider.toLowerCase().includes(ewalletKeyword) ||
+                  acc.name.toLowerCase().includes(ewalletKeyword)) &&
+                !isForeignEwalletPhoneTopup(lowerDesc, acc),
+            )
+          : undefined;
       const matchedDest =
         matchedEwallet ??
         (ewalletKeyword
@@ -807,6 +809,9 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
         item.description,
       ).toLowerCase();
       const isNonTransfer = NON_TRANSFER_GUARD_REGEX.test(descLower);
+      const isTopupAdminFee =
+        Boolean(detectEwalletProviderByKeyword(descLower)) &&
+        item.amount <= 2500;
       const isMerchantPayment =
         MERCHANT_OR_FOOD_GUARD_REGEX.test(descLower) &&
         !EXPLICIT_SELF_TOPUP_REGEX.test(descLower);
@@ -821,14 +826,15 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
 
       if (
         isNonTransfer ||
+        isTopupAdminFee ||
         isMerchantPayment ||
         sameAccountBroken ||
         !validDest
       ) {
         if (sourceAcc) {
-          const isFee = /\b(biaya|admin|administrasi)\b|\.fee\d+/i.test(
-            descLower,
-          );
+          const isFee =
+            isTopupAdminFee ||
+            /\b(biaya|admin|administrasi)\b|\.fee\d+/i.test(descLower);
           await prisma.$transaction(async (tx) => {
             await applyBalanceImpact(tx, item, -1);
             await tx.financeTransaction.update({
@@ -901,6 +907,7 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
       if (isMerchantPayment) continue;
 
       const ewalletKeyword = detectEwalletProviderByKeyword(descLower);
+      if (ewalletKeyword && item.amount <= 2500) continue;
       const hasTransferHint =
         transferKeywordRegex.test(descLower) || Boolean(ewalletKeyword);
       if (!hasTransferHint) continue;
@@ -976,7 +983,7 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
           !usedBankTransferIds.has(b.id) &&
           b.destAccountId === standalone.destAccountId &&
           b.amount === standalone.amount &&
-          Math.abs(b.transactionDate.getTime() - sTime) <= 48 * 60 * 60 * 1000,
+          Math.abs(b.transactionDate.getTime() - sTime) <= 24 * 60 * 60 * 1000,
       );
       if (matchingBankTx) {
         usedBankTransferIds.add(matchingBankTx.id);
@@ -1149,6 +1156,7 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
     let internalTransfers = 0;
     let pairedTopups = 0;
     let crossSourceSkipped = 0;
+    const usedPairedTransferIds = new Set<number>();
 
     const prefixTag =
       payload.sourceLabel === "gopay"
@@ -1224,17 +1232,19 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
 
       if (isEwalletTopupIn && targetAccountId) {
         const alreadyPairedTransfer = existing.find((tx) => {
+          if (usedPairedTransferIds.has(tx.id)) return false;
           if (!tx.isInternalTransfer && tx.type !== "transfer") return false;
           if (!tx.sourceAccountId || tx.destAccountId !== targetAccountId) {
             return false;
           }
-          const within48h =
+          const within24h =
             Math.abs(tx.transactionDate.getTime() - txTime) <=
-            48 * 60 * 60 * 1000;
-          return within48h && tx.amount === row.amount;
+            24 * 60 * 60 * 1000;
+          return within24h && tx.amount === row.amount;
         });
 
         if (alreadyPairedTransfer) {
+          usedPairedTransferIds.add(alreadyPairedTransfer.id);
           if (row.externalRef) existingRefs.add(row.externalRef);
           dedupKeys.add(key);
           skipped += 1;
