@@ -987,9 +987,87 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
       }
     }
 
+    // 4. Merge same-reference (e.g. FT26316FMBY5) inter-account expense + income pairs into 1 internal transfer
+    const extractRefCode = (
+      extRef: string | null | undefined,
+      desc: string,
+    ): string | null => {
+      if (extRef) {
+        const m = /(FT[A-Z0-9]{6,})/i.exec(extRef);
+        if (m) return m[1]!.toUpperCase();
+      }
+      const dm = /\b(FT[A-Z0-9]{6,})\b/i.exec(desc);
+      return dm ? dm[1]!.toUpperCase() : null;
+    };
+
+    const refreshedAfterTopup = await prisma.financeTransaction.findMany({
+      where: { isInternalTransfer: false },
+      orderBy: { transactionDate: "desc" },
+    });
+    const expWithRef = refreshedAfterTopup.filter(
+      (t) =>
+        t.type === "expense" &&
+        t.sourceAccountId !== null &&
+        !NON_TRANSFER_GUARD_REGEX.test(
+          stripBankNoiseForKeyword(t.description).toLowerCase(),
+        ),
+    );
+    const incWithRef = refreshedAfterTopup.filter(
+      (t) => t.type === "income" && t.destAccountId !== null,
+    );
+    const mergedIncomeIds = new Set<number>();
+
+    for (const exp of expWithRef) {
+      const expRef = extractRefCode(exp.externalRef, exp.description);
+      if (!expRef) continue;
+
+      const matchInc = incWithRef.find((inc) => {
+        if (mergedIncomeIds.has(inc.id)) return false;
+        if (inc.destAccountId === exp.sourceAccountId) return false;
+        if (inc.amount !== exp.amount) return false;
+        const incRef = extractRefCode(inc.externalRef, inc.description);
+        return incRef === expRef;
+      });
+
+      if (matchInc && exp.sourceAccountId && matchInc.destAccountId) {
+        mergedIncomeIds.add(matchInc.id);
+        await prisma.$transaction(async (tx) => {
+          await applyBalanceImpact(tx, exp, -1);
+          await applyBalanceImpact(tx, matchInc, -1);
+          const updated = await tx.financeTransaction.update({
+            where: { id: exp.id },
+            data: {
+              type: "transfer",
+              pillar: "neutral",
+              isInternalTransfer: true,
+              sourceAccountId: exp.sourceAccountId,
+              destAccountId: matchInc.destAccountId,
+            },
+          });
+          await applyBalanceImpact(tx, updated, 1);
+          await tx.financeTransaction.delete({ where: { id: matchInc.id } });
+        });
+
+        const fromName =
+          accounts.find((a) => a.id === exp.sourceAccountId)?.name ?? "Unknown";
+        const toName =
+          accounts.find((a) => a.id === matchInc.destAccountId)?.name ??
+          "Unknown";
+        converted.push({
+          id: exp.id,
+          description: exp.description,
+          amount: exp.amount,
+          fromAccount: fromName,
+          toAccount: toName,
+        });
+      }
+    }
+
     // Detect potential same-amount expense + income pairs within 24 hours on different accounts
     const convertedIds = new Set(converted.map((c) => c.id));
-    const remaining = candidates.filter((c) => !convertedIds.has(c.id));
+    const remaining = refreshedAfterTopup.filter(
+      (c) => !convertedIds.has(c.id) && !mergedIncomeIds.has(c.id),
+    );
     const expenses = remaining.filter((c) => c.type === "expense");
     const incomes = remaining.filter((c) => c.type === "income");
     const potentialPairs: {
