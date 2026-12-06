@@ -122,6 +122,25 @@ function detectEwalletProviderByKeyword(descLower: string): string | null {
   return null;
 }
 
+function isForeignEwalletPhoneTopup(
+  descLower: string,
+  targetAcc: { type: string; accountNumber: string | null },
+): boolean {
+  if (targetAcc.type !== "ewallet") return false;
+  const ownDigits = (targetAcc.accountNumber ?? "").replace(/\D/g, "");
+  const ownCore = ownDigits.replace(/^(?:62|0)/, "");
+  if (ownCore.length < 8) return false;
+
+  const phoneMatches = [
+    ...descLower.matchAll(
+      /(?:^|[^0-9])(08\d{7,12}|628\d{7,12}|60808\d{7,12})(?=$|[^0-9])/g,
+    ),
+  ].map((m) => m[1]!);
+
+  if (phoneMatches.length === 0) return false;
+  return !phoneMatches.some((p) => p.endsWith(ownCore));
+}
+
 function getStrictDestinationTokens(acc: {
   name: string;
   type: string;
@@ -380,18 +399,21 @@ export const financeService = {
               acc.id !== sourceAccountId &&
               acc.type === "ewallet" &&
               (acc.provider.toLowerCase().includes(ewalletKeyword) ||
-                acc.name.toLowerCase().includes(ewalletKeyword)),
+                acc.name.toLowerCase().includes(ewalletKeyword)) &&
+              !isForeignEwalletPhoneTopup(lowerDesc, acc),
           )
         : undefined;
       const matchedDest =
         matchedEwallet ??
-        allAccounts.find((acc) => {
-          if (acc.id === sourceAccountId) return false;
-          const tokens = getStrictDestinationTokens(acc);
-          return tokens.some(
-            (tok) => findTokenWordIndex(lowerDesc, tok) !== -1,
-          );
-        });
+        (ewalletKeyword
+          ? undefined
+          : allAccounts.find((acc) => {
+              if (acc.id === sourceAccountId) return false;
+              const tokens = getStrictDestinationTokens(acc);
+              return tokens.some(
+                (tok) => findTokenWordIndex(lowerDesc, tok) !== -1,
+              );
+            }));
       if (matchedDest) {
         destAccountId = matchedDest.id;
       }
@@ -735,8 +757,11 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
               acc.name.toLowerCase().includes(ewalletKeyword)),
         );
         if (keywordMatch) {
-          return [keywordMatch];
+          return isForeignEwalletPhoneTopup(descLower, keywordMatch)
+            ? []
+            : [keywordMatch];
         }
+        return [];
       }
 
       const hits: { acc: (typeof accounts)[number]; idx: number }[] = [];
