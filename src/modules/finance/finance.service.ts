@@ -921,6 +921,47 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
       }
     }
 
+    // 3. Deduplicate standalone e-wallet top-up records (sourceAccountId === null) when a full bank -> e-wallet transfer already exists
+    const refreshed = await prisma.financeTransaction.findMany({
+      orderBy: { transactionDate: "desc" },
+    });
+    const standaloneTopups = refreshed.filter(
+      (t) =>
+        t.sourceAccountId === null &&
+        t.destAccountId !== null &&
+        (t.isInternalTransfer ||
+          t.type === "transfer" ||
+          t.type === "income") &&
+        /\b(top\s*up|isi saldo|transfer masuk|gopay|dana|ovo|shopeepay|linkaja)\b/i.test(
+          t.description,
+        ),
+    );
+    const fullBankToEwalletTransfers = refreshed.filter(
+      (t) =>
+        t.sourceAccountId !== null &&
+        t.destAccountId !== null &&
+        (t.isInternalTransfer || t.type === "transfer"),
+    );
+    const usedBankTransferIds = new Set<number>();
+
+    for (const standalone of standaloneTopups) {
+      const sTime = standalone.transactionDate.getTime();
+      const matchingBankTx = fullBankToEwalletTransfers.find(
+        (b) =>
+          !usedBankTransferIds.has(b.id) &&
+          b.destAccountId === standalone.destAccountId &&
+          b.amount === standalone.amount &&
+          Math.abs(b.transactionDate.getTime() - sTime) <= 48 * 60 * 60 * 1000,
+      );
+      if (matchingBankTx) {
+        usedBankTransferIds.add(matchingBankTx.id);
+        await prisma.$transaction(async (tx) => {
+          await applyBalanceImpact(tx, standalone, -1);
+          await tx.financeTransaction.delete({ where: { id: standalone.id } });
+        });
+      }
+    }
+
     // Detect potential same-amount expense + income pairs within 24 hours on different accounts
     const convertedIds = new Set(converted.map((c) => c.id));
     const remaining = candidates.filter((c) => !convertedIds.has(c.id));
@@ -1079,6 +1120,25 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
         topupHintRegex.test(row.description);
 
       if (isEwalletTopupIn && targetAccountId) {
+        const alreadyPairedTransfer = existing.find((tx) => {
+          if (!tx.isInternalTransfer && tx.type !== "transfer") return false;
+          if (!tx.sourceAccountId || tx.destAccountId !== targetAccountId) {
+            return false;
+          }
+          const within48h =
+            Math.abs(tx.transactionDate.getTime() - txTime) <=
+            48 * 60 * 60 * 1000;
+          return within48h && tx.amount === row.amount;
+        });
+
+        if (alreadyPairedTransfer) {
+          if (row.externalRef) existingRefs.add(row.externalRef);
+          dedupKeys.add(key);
+          skipped += 1;
+          crossSourceSkipped += 1;
+          continue;
+        }
+
         const pivotMatch = existing.find((tx) => {
           if (tx.isInternalTransfer || tx.type !== "expense") return false;
           if (!tx.sourceAccountId || tx.sourceAccountId === targetAccountId) {
