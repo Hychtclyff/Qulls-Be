@@ -254,13 +254,14 @@ model FinanceTransaction {
   destAccountId      Int?            @map("dest_account_id")
   isInternalTransfer Boolean         @default(false) @map("is_internal_transfer")
   emailMessageId     String?         @unique @map("email_message_id")
-  externalRef        String?         @unique @map("external_ref")
+  externalRef        String?         @map("external_ref")
   status             String          @default("confirmed")
   createdAt          DateTime        @default(now()) @map("created_at")
   updatedAt          DateTime        @updatedAt @map("updated_at")
   sourceAccount      FinanceAccount? @relation("SourceAccount", fields: [sourceAccountId], references: [id], onDelete: SetNull)
   destAccount        FinanceAccount? @relation("DestAccount", fields: [destAccountId], references: [id], onDelete: SetNull)
 
+  @@index([externalRef])
   @@map("finance_transactions")
 }
 

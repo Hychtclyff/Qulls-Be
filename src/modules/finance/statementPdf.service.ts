@@ -1,4 +1,3 @@
-import { PDFParse } from "pdf-parse";
 import { prisma } from "../../lib/db.js";
 import { AppError } from "../../utils/AppError.js";
 import { integrationsService } from "../integrations/integrations.service.js";
@@ -338,6 +337,7 @@ export const statementPdfService = {
       throw new AppError("Ukuran file PDF tidak valid (maks 10 MB)", 400);
     }
 
+    const { PDFParse } = await import("pdf-parse");
     const parser = new PDFParse({ data: buffer });
     let text = "";
     try {
