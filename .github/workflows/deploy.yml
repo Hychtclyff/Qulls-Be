@@ -17,8 +17,17 @@ jobs:
           script: |
             set -e
             cd /var/www/api/Qulls-Be
+            PREV_SHA=$(git rev-parse HEAD)
             git pull origin main
-            docker compose up -d --build --wait
+            if ! docker compose up -d --build --wait; then
+              echo "Deploy failed! Printing recent logs..."
+              docker compose logs --tail=50 || true
+              echo "Rolling back to $PREV_SHA..."
+              git reset --hard "$PREV_SHA"
+              docker compose up -d --build --wait
+              echo "Rollback to $PREV_SHA complete."
+              exit 1
+            fi
             docker image prune -f
 
       - name: Notify Discord
