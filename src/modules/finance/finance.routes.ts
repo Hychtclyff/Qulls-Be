@@ -9,6 +9,7 @@ import {
   createWishlistBodySchema,
   financeIdParamsSchema,
   importStatementBodySchema,
+  parseStatementPdfBodySchema,
   quickParseBodySchema,
   updateAccountBodySchema,
   updateRecurringBodySchema,
@@ -80,6 +81,14 @@ export async function financeRoutes(app: FastifyInstance) {
     `${prefix}/transactions/import-statement`,
     { preHandler: [requireAuth], schema: { body: importStatementBodySchema } },
     financeController.importStatement,
+  );
+  server.post(
+    `${prefix}/transactions/parse-statement-pdf`,
+    {
+      preHandler: [requireAuth],
+      schema: { body: parseStatementPdfBodySchema },
+    },
+    financeController.parseStatementPdf,
   );
   server.patch(
     `${prefix}/transactions/:id`,

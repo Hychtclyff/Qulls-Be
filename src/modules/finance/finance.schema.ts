@@ -76,6 +76,13 @@ export const importStatementBodySchema = z.object({
 
 export type ImportStatementBody = z.infer<typeof importStatementBodySchema>;
 
+export const parseStatementPdfBodySchema = z.object({
+  fileBase64: z.string().min(10),
+  sourceLabel: z.enum(["gopay", "bsi", "bank", "other"]).default("bsi"),
+});
+
+export type ParseStatementPdfBody = z.infer<typeof parseStatementPdfBodySchema>;
+
 export const createWishlistBodySchema = z.object({
   itemName: z.string().trim().min(1).max(160),
   estimatedPrice: z.number().positive(),

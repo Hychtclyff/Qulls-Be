@@ -6,6 +6,7 @@ import type {
   CreateTransactionBody,
   CreateWishlistBody,
   ImportStatementBody,
+  ParseStatementPdfBody,
   QuickParseBody,
   UpdateAccountBody,
   UpdateRecurringBody,
@@ -13,6 +14,7 @@ import type {
   UpdateWishlistBody,
 } from "./finance.schema.js";
 import { financeService } from "./finance.service.js";
+import { statementPdfService } from "./statementPdf.service.js";
 import { emailSyncService } from "./emailSync.service.js";
 
 export const financeController = {
@@ -91,6 +93,17 @@ export const financeController = {
   ) => {
     const data = await financeService.importStatement(request.body);
     return res201(reply, "Statement imported", data);
+  },
+
+  parseStatementPdf: async (
+    request: FastifyRequest<{ Body: ParseStatementPdfBody }>,
+    reply: FastifyReply,
+  ) => {
+    const data = await statementPdfService.parseBase64Pdf(
+      request.body.fileBase64,
+      request.body.sourceLabel,
+    );
+    return res200(reply, "PDF statement parsed", data);
   },
 
   updateTransaction: async (

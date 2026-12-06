@@ -1,0 +1,228 @@
+import { PDFParse } from "pdf-parse";
+import { AppError } from "../../utils/AppError.js";
+import { integrationsService } from "../integrations/integrations.service.js";
+
+export interface ParsedPdfStatementRow {
+  date: string;
+  description: string;
+  amount: number;
+  type: "income" | "expense" | "transfer";
+}
+
+const MONTH_MAP: Record<string, string> = {
+  jan: "01",
+  feb: "02",
+  mar: "03",
+  apr: "04",
+  mei: "05",
+  may: "05",
+  jun: "06",
+  jul: "07",
+  agu: "08",
+  aug: "08",
+  sep: "09",
+  okt: "10",
+  oct: "10",
+  nov: "11",
+  des: "12",
+  dec: "12",
+};
+
+function normalizeDateToken(raw: string): string | null {
+  const trimmed = raw.trim();
+  const ymd = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(trimmed);
+  if (ymd) {
+    return `${ymd[1]}-${ymd[2]!.padStart(2, "0")}-${ymd[3]!.padStart(2, "0")}`;
+  }
+  const dmy = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/.exec(trimmed);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2]!.padStart(2, "0")}-${dmy[1]!.padStart(2, "0")}`;
+  }
+  const dMonY =
+    /^(\d{1,2})\s+(jan|feb|mar|apr|mei|may|jun|jul|agu|aug|sep|okt|oct|nov|des|dec)[a-z]*\s+(\d{4})/i.exec(
+      trimmed,
+    );
+  if (dMonY) {
+    const mon = MONTH_MAP[dMonY[2]!.toLowerCase()];
+    if (mon) {
+      return `${dMonY[3]}-${mon}-${dMonY[1]!.padStart(2, "0")}`;
+    }
+  }
+  return null;
+}
+
+function parseMonetaryToken(token: string): number {
+  const cleaned = token
+    .replace(/rp|idr/gi, "")
+    .replace(/\s+/g, "")
+    .replace(/[.,]\d{2}$/, "")
+    .replace(/[^0-9]/g, "");
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : 0;
+}
+
+function parsePdfLinesHeuristic(text: string): ParsedPdfStatementRow[] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+
+  const dateLineStart =
+    /^(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+\d{4})\b(.*)$/i;
+
+  const grouped: { date: string; body: string }[] = [];
+  for (const line of lines) {
+    const m = dateLineStart.exec(line);
+    if (m) {
+      const normalized = normalizeDateToken(m[1]!);
+      if (normalized) {
+        grouped.push({ date: normalized, body: (m[2] ?? "").trim() });
+        continue;
+      }
+    }
+    if (grouped.length > 0) {
+      // Skip obvious page footers
+      if (!/^(halaman|page)\s+\d+/i.test(line)) {
+        grouped[grouped.length - 1]!.body += ` ${line}`;
+      }
+    }
+  }
+
+  const rows: ParsedPdfStatementRow[] = [];
+  const moneyRegex =
+    /(?:(?:rp|idr)\.?\s*)?(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{2})?|\d{4,}(?:[.,]\d{2})?)/gi;
+
+  for (const entry of grouped) {
+    const body = entry.body.trim();
+    if (!body) continue;
+
+    const moneyMatches = [...body.matchAll(moneyRegex)]
+      .map((m) => parseMonetaryToken(m[1]!))
+      .filter((n) => n >= 100);
+
+    if (moneyMatches.length === 0) continue;
+
+    // In BSI / bank e-statements, lines often end with [Amount] [RunningBalance]
+    const amount =
+      moneyMatches.length >= 2
+        ? moneyMatches[moneyMatches.length - 2]!
+        : moneyMatches[0]!;
+
+    const isCredit =
+      /\b(cr|credit|kredit|masuk|setor|bunga|bagi hasil|terima)\b/i.test(
+        body,
+      ) && !/\b(db|debit|debet|keluar|tarik)\b/i.test(body);
+
+    const description = body
+      .replace(moneyRegex, "")
+      .replace(/\b(DB|CR|DEBIT|KREDIT)\b/gi, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 480);
+
+    if (description.length >= 2 && amount >= 100) {
+      rows.push({
+        date: entry.date,
+        description,
+        amount,
+        type: isCredit ? "income" : "expense",
+      });
+    }
+  }
+
+  return rows;
+}
+
+async function parseWithGeminiFallback(
+  text: string,
+  sourceLabel: string,
+): Promise<ParsedPdfStatementRow[]> {
+  const geminiCfg = await integrationsService.getGeminiConfig();
+  if (!geminiCfg.isEnabled || !geminiCfg.apiKey) return [];
+
+  const prompt = `Extract bank/e-wallet transactions from this Indonesian ${sourceLabel.toUpperCase()} e-statement text into JSON array.
+Rules:
+- Ignore headers, opening/closing balance lines, and running balances.
+- For each transaction return {"date":"YYYY-MM-DD","description":string,"amount":number,"type":"income"|"expense"}.
+Text:
+${text.slice(0, 12000)}`;
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiCfg.model)}:generateContent?key=${encodeURIComponent(geminiCfg.apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: "application/json",
+          },
+        }),
+      },
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+    };
+    const raw = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as ParsedPdfStatementRow[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (r) =>
+          r && typeof r.amount === "number" && r.amount >= 100 && r.description,
+      )
+      .map((r) => ({
+        date:
+          normalizeDateToken(String(r.date)) ??
+          new Date().toISOString().slice(0, 10),
+        description: String(r.description).trim().slice(0, 480),
+        amount: Math.round(r.amount),
+        type: r.type === "income" ? "income" : "expense",
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export const statementPdfService = {
+  async parseBase64Pdf(
+    fileBase64: string,
+    sourceLabel: "gopay" | "bsi" | "bank" | "other",
+  ): Promise<{ rows: ParsedPdfStatementRow[]; extractedChars: number }> {
+    const cleanB64 = fileBase64.replace(/^data:application\/pdf;base64,/i, "");
+    const buffer = Buffer.from(cleanB64, "base64");
+    if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
+      throw new AppError("Ukuran file PDF tidak valid (maks 10 MB)", 400);
+    }
+
+    const parser = new PDFParse({ data: buffer });
+    let text = "";
+    try {
+      const result = await parser.getText();
+      text = result.text ?? "";
+    } finally {
+      await parser.destroy().catch(() => undefined);
+    }
+
+    if (!text.trim()) {
+      throw new AppError(
+        "Teks tidak terbaca dari PDF (pastikan PDF bukan hasil scan gambar)",
+        400,
+      );
+    }
+
+    let rows = parsePdfLinesHeuristic(text);
+    if (rows.length === 0) {
+      rows = await parseWithGeminiFallback(text, sourceLabel);
+    }
+
+    return {
+      rows,
+      extractedChars: text.length,
+    };
+  },
+};
