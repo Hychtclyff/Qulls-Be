@@ -729,10 +729,12 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
   },
 
   async importStatement(payload: ImportStatementBody) {
-    const account = await prisma.financeAccount.findUnique({
-      where: { id: payload.accountId },
-    });
-    if (!account) throw new Error404("Account not found");
+    if (payload.accountId) {
+      const account = await prisma.financeAccount.findUnique({
+        where: { id: payload.accountId },
+      });
+      if (!account) throw new Error404("Account not found");
+    }
 
     const existing = await prisma.financeTransaction.findMany({
       select: {
@@ -763,6 +765,7 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
             : "";
 
     for (const row of payload.rows) {
+      const targetAccountId = row.accountId ?? payload.accountId ?? null;
       const parsedDate = new Date(row.date);
       const txDate = Number.isNaN(parsedDate.getTime())
         ? new Date()
@@ -790,8 +793,8 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
         amount: row.amount,
         description: desc,
         transactionDate: txDate,
-        sourceAccountId: row.type === "income" ? null : payload.accountId,
-        destAccountId: row.type === "income" ? payload.accountId : null,
+        sourceAccountId: row.type === "income" ? null : targetAccountId,
+        destAccountId: row.type === "income" ? targetAccountId : null,
       });
 
       dedupKeys.add(key);

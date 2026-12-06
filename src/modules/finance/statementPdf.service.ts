@@ -1,4 +1,5 @@
 import { PDFParse } from "pdf-parse";
+import { prisma } from "../../lib/db.js";
 import { AppError } from "../../utils/AppError.js";
 import { integrationsService } from "../integrations/integrations.service.js";
 
@@ -7,6 +8,16 @@ export interface ParsedPdfStatementRow {
   description: string;
   amount: number;
   type: "income" | "expense" | "transfer";
+  accountId?: number | null;
+  accountName?: string | null;
+}
+
+interface OwnedAccountLite {
+  id: number;
+  name: string;
+  provider: string;
+  accountNumber: string | null;
+  aliases: string[];
 }
 
 const MONTH_MAP: Record<string, string> = {
@@ -61,7 +72,38 @@ function parseMonetaryToken(token: string): number {
   return Number.isFinite(num) ? num : 0;
 }
 
-function parsePdfLinesHeuristic(text: string): ParsedPdfStatementRow[] {
+function matchOwnedAccountInLine(
+  line: string,
+  accounts: OwnedAccountLite[],
+): OwnedAccountLite | null {
+  const lower = line.toLowerCase();
+  const digitsOnly = line.replace(/\D/g, "");
+
+  for (const acc of accounts) {
+    const cleanNum = (acc.accountNumber ?? "").replace(/\D/g, "");
+    if (cleanNum.length >= 4) {
+      const last4 = cleanNum.slice(-4);
+      if (
+        (cleanNum.length >= 6 && digitsOnly.includes(cleanNum)) ||
+        new RegExp(`(?:\\*{2,}|x{2,}|rek\\.?|no\\.?)\\s*${last4}\\b`, "i").test(
+          lower,
+        )
+      ) {
+        return acc;
+      }
+    }
+    const nameLower = acc.name.trim().toLowerCase();
+    if (nameLower.length >= 4 && lower.includes(nameLower)) {
+      return acc;
+    }
+  }
+  return null;
+}
+
+function parsePdfLinesHeuristic(
+  text: string,
+  ownedAccounts: OwnedAccountLite[],
+): ParsedPdfStatementRow[] {
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.replace(/\s+/g, " ").trim())
@@ -70,13 +112,26 @@ function parsePdfLinesHeuristic(text: string): ParsedPdfStatementRow[] {
   const dateLineStart =
     /^(\d{1,2}[-/]\d{1,2}[-/]\d{4}|\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+\d{4})\b(.*)$/i;
 
-  const grouped: { date: string; body: string }[] = [];
+  let currentAccount: OwnedAccountLite | null = null;
+  const grouped: {
+    date: string;
+    body: string;
+    account: OwnedAccountLite | null;
+  }[] = [];
   for (const line of lines) {
+    const detectedAcc = matchOwnedAccountInLine(line, ownedAccounts);
     const m = dateLineStart.exec(line);
+    if (!m && detectedAcc) {
+      currentAccount = detectedAcc;
+    }
     if (m) {
       const normalized = normalizeDateToken(m[1]!);
       if (normalized) {
-        grouped.push({ date: normalized, body: (m[2] ?? "").trim() });
+        grouped.push({
+          date: normalized,
+          body: (m[2] ?? "").trim(),
+          account: detectedAcc ?? currentAccount,
+        });
         continue;
       }
     }
@@ -126,6 +181,8 @@ function parsePdfLinesHeuristic(text: string): ParsedPdfStatementRow[] {
         description,
         amount,
         type: isCredit ? "income" : "expense",
+        accountId: entry.account?.id ?? null,
+        accountName: entry.account?.name ?? null,
       });
     }
   }
@@ -136,14 +193,24 @@ function parsePdfLinesHeuristic(text: string): ParsedPdfStatementRow[] {
 async function parseWithGeminiFallback(
   text: string,
   sourceLabel: string,
+  ownedAccounts: OwnedAccountLite[],
 ): Promise<ParsedPdfStatementRow[]> {
   const geminiCfg = await integrationsService.getGeminiConfig();
   if (!geminiCfg.isEnabled || !geminiCfg.apiKey) return [];
 
+  const accountsCompact = ownedAccounts.map((a) => ({
+    id: a.id,
+    name: a.name,
+    provider: a.provider,
+    accountNumber: a.accountNumber,
+  }));
+
   const prompt = `Extract bank/e-wallet transactions from this Indonesian ${sourceLabel.toUpperCase()} e-statement text into JSON array.
+Owned accounts: ${JSON.stringify(accountsCompact)}
 Rules:
 - Ignore headers, opening/closing balance lines, and running balances.
-- For each transaction return {"date":"YYYY-MM-DD","description":string,"amount":number,"type":"income"|"expense"}.
+- If the statement has multiple accounts/sections, match each transaction to the corresponding owned account's "accountId" (or null if unknown).
+- For each transaction return {"date":"YYYY-MM-DD","description":string,"amount":number,"type":"income"|"expense","accountId":number|null}.
 Text:
 ${text.slice(0, 12000)}`;
 
@@ -170,19 +237,30 @@ ${text.slice(0, 12000)}`;
     if (!raw) return [];
     const parsed = JSON.parse(raw) as ParsedPdfStatementRow[];
     if (!Array.isArray(parsed)) return [];
+    const accountMap = new Map(ownedAccounts.map((a) => [a.id, a.name]));
     return parsed
       .filter(
         (r) =>
           r && typeof r.amount === "number" && r.amount >= 100 && r.description,
       )
-      .map((r) => ({
-        date:
-          normalizeDateToken(String(r.date)) ??
-          new Date().toISOString().slice(0, 10),
-        description: String(r.description).trim().slice(0, 480),
-        amount: Math.round(r.amount),
-        type: r.type === "income" ? "income" : "expense",
-      }));
+      .map((r) => {
+        const matchedAccId =
+          typeof r.accountId === "number" && accountMap.has(r.accountId)
+            ? r.accountId
+            : null;
+        return {
+          date:
+            normalizeDateToken(String(r.date)) ??
+            new Date().toISOString().slice(0, 10),
+          description: String(r.description).trim().slice(0, 480),
+          amount: Math.round(r.amount),
+          type: r.type === "income" ? "income" : "expense",
+          accountId: matchedAccId,
+          accountName: matchedAccId
+            ? (accountMap.get(matchedAccId) ?? null)
+            : null,
+        };
+      });
   } catch {
     return [];
   }
@@ -215,9 +293,19 @@ export const statementPdfService = {
       );
     }
 
-    let rows = parsePdfLinesHeuristic(text);
+    const ownedAccounts = await prisma.financeAccount.findMany({
+      select: {
+        id: true,
+        name: true,
+        provider: true,
+        accountNumber: true,
+        aliases: true,
+      },
+    });
+
+    let rows = parsePdfLinesHeuristic(text, ownedAccounts);
     if (rows.length === 0) {
-      rows = await parseWithGeminiFallback(text, sourceLabel);
+      rows = await parseWithGeminiFallback(text, sourceLabel, ownedAccounts);
     }
 
     return {
