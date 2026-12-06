@@ -101,11 +101,12 @@ function matchOwnedAccountInLine(
 }
 
 const PAGE_NOISE_REGEX =
-  /(?:--\s*\d+\s+of\s+\d+\s*--|^(?:halaman|page)\s+\d+|www\.bankbsi\.co\.id|bank syariah indonesia|otoritas jasa keuangan|peserta penjaminan|ringkasan transaksi|saldo bulan lalu|saldo awal|saldo akhir|date\s*&\s*time|detail transaksi|no\.?\s*reff)/i;
+  /(?:--\s*\d+\s+of\s+\d+\s*--|^(?:halaman|page)\s+\d+|www\.bankbsi\.co\.id|bank syariah indonesia|otoritas jasa keuangan|peserta penjaminan|ringkasan transaksi|saldo bulan lalu|saldo awal|saldo akhir|date\s*&\s*time|detail transaksi|no\.?\s*reff|tanggal transaksi\s+id transaksi|metode pembayaran\s+jumlah)/i;
 
 function parsePdfLinesHeuristic(
   text: string,
   ownedAccounts: OwnedAccountLite[],
+  sourceLabel: "gopay" | "bsi" | "bank" | "other",
 ): ParsedPdfStatementRow[] {
   const lines = text
     .split(/\r?\n/)
@@ -177,7 +178,7 @@ function parsePdfLinesHeuristic(
     let detectedType: "income" | "expense" | null = null;
 
     // 3-column BSI format: [Debit, Kredit, Saldo] -> ignore Saldo (last column)
-    if (allAmounts.length >= 3) {
+    if (sourceLabel !== "gopay" && allAmounts.length >= 3) {
       const debit = allAmounts[allAmounts.length - 3]!;
       const credit = allAmounts[allAmounts.length - 2]!;
       if (debit >= 100 && credit === 0) {
@@ -192,16 +193,23 @@ function parsePdfLinesHeuristic(
     if (amount < 100) {
       const nonZero = allAmounts.filter((n) => n >= 100);
       if (nonZero.length === 0) continue;
-      // 2-column [Amount, Saldo] or 1-column [Amount]
-      amount = nonZero.length >= 2 ? nonZero[nonZero.length - 2]! : nonZero[0]!;
+      // GoPay reports end with [Jumlah] (no Saldo column); bank statements end with [Amount, Saldo]
+      amount =
+        sourceLabel === "gopay"
+          ? nonZero[nonZero.length - 1]!
+          : nonZero.length >= 2
+            ? nonZero[nonZero.length - 2]!
+            : nonZero[0]!;
     }
 
     const isCredit =
       detectedType !== null
         ? detectedType === "income"
-        : /\b(cr|credit|kredit|masuk|setor|bunga|bagi hasil|terima)\b/i.test(
-            cleanedBody,
-          ) &&
+        : (/\+\s*(?:rp|idr)/i.test(cleanedBody) ||
+            /\b(cr|credit|kredit|masuk|setor|bunga|bagi hasil|terima|top\s*up|isi saldo|cashback|refund)\b/i.test(
+              cleanedBody,
+            )) &&
+          !/-\s*(?:rp|idr)/i.test(cleanedBody) &&
           !/\b(db|debit|debet|keluar|tarik|pemindahbukuan)\b/i.test(
             cleanedBody,
           );
@@ -347,7 +355,7 @@ export const statementPdfService = {
     });
 
     let parserMode: "heuristic" | "gemini" = "heuristic";
-    let rows = parsePdfLinesHeuristic(text, ownedAccounts);
+    let rows = parsePdfLinesHeuristic(text, ownedAccounts, sourceLabel);
     if (rows.length === 0) {
       rows = await parseWithGeminiFallback(text, sourceLabel, ownedAccounts);
       if (rows.length > 0) {
