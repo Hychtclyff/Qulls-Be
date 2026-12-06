@@ -62,39 +62,302 @@ interface TempEmailCandidate {
 interface AiClassifiedEmail {
   idx: number;
   isTransaction?: boolean;
+  status?: "SUCCESS" | "FAILED";
+  txCategory?: "QRIS_PAYMENT" | "E_WALLET_TOPUP" | "BANK_TRANSFER" | "OTHER";
   type?: "income" | "expense" | "transfer";
   pillar?: CreateTransactionBody["pillar"];
   amount?: number;
+  adminFee?: number;
+  externalRef?: string | null;
   description?: string;
   sourceAccountId?: number | null;
   destAccountId?: number | null;
+}
+
+interface OwnedAccountEmailLite {
+  id: number;
+  name: string;
+  type: string;
+  provider: string;
+  accountNumber: string | null;
+  aliases: string[];
 }
 
 function htmlToText(html: string): string {
   return html
     .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
     .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<\/p>/gi, "\n")
-    .replace(/<\/tr>/gi, "\n")
-    .replace(/<\/td>/gi, " ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\s+/g, " ")
+    .replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h[1-6])[^>]*>/gi, "\n")
+    .replace(/<\/td>/gi, " | ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n+/g, "\n")
     .trim();
 }
 
+function parseIndoCurrency(raw: string | undefined): number {
+  if (!raw) return 0;
+  const cleaned = raw
+    .trim()
+    .replace(/[.,]\d{2}$/, "")
+    .replace(/[^0-9]/g, "");
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : 0;
+}
+
+function extractLabeledField(
+  text: string,
+  labelPattern: string,
+): string | null {
+  const re = new RegExp(
+    `(?:^|\\n)\\s*(?:${labelPattern})\\s*[:\\-|]\\s*([^\\n]+)`,
+    "i",
+  );
+  const m = re.exec(text);
+  return m?.[1]?.trim() || null;
+}
+
 function extractAmountFromEmail(text: string): number {
+  const nominalRaw = extractLabeledField(
+    text,
+    "nominal\\s+transaksi|nominal\\s+top-?up|nominal\\s+transfer|nominal|jumlah|amount|sebesar",
+  );
+  if (nominalRaw) {
+    const val = parseIndoCurrency(nominalRaw);
+    if (val >= 100) return val;
+  }
   const rpMatch =
     /(?:rp|idr)\.?\s*([0-9][0-9.,]*)(?:\s*,-)?|(?:nominal|jumlah|total|amount|sebesar)\s*[:-]?\s*(?:rp|idr)?\.?\s*([0-9][0-9.,]+)/i.exec(
       text,
     );
   const raw = rpMatch?.[1] ?? rpMatch?.[2];
   if (raw) {
-    const cleaned = raw.replace(/[.,]\d{2}$/, "").replace(/[.,]/g, "");
-    const num = Number(cleaned);
-    if (Number.isFinite(num) && num >= 100) return num;
+    const num = parseIndoCurrency(raw);
+    if (num >= 100) return num;
   }
   return 0;
+}
+
+function matchAccountByMaskedDigits(
+  text: string,
+  accounts: OwnedAccountEmailLite[],
+  providerHint?: string | null,
+): OwnedAccountEmailLite | null {
+  const scoped = providerHint
+    ? accounts.filter((a) =>
+        a.provider.toLowerCase().includes(providerHint.toLowerCase()),
+      )
+    : accounts;
+  const pool = scoped.length > 0 ? scoped : accounts;
+
+  const maskedMatches = [
+    ...text.matchAll(/(?:\*{2,}|x{2,}|rek\.?)\s*(\d{4})\b/gi),
+  ].map((m) => m[1]!);
+
+  for (const last4 of maskedMatches) {
+    const found = pool.find((a) => {
+      const digits = (a.accountNumber ?? "").replace(/\D/g, "");
+      return digits.length >= 4 && digits.endsWith(last4);
+    });
+    if (found) return found;
+  }
+
+  const digitsOnly = text.replace(/\D/g, "");
+  for (const acc of pool) {
+    const cleanNum = (acc.accountNumber ?? "").replace(/\D/g, "");
+    if (cleanNum.length >= 6 && digitsOnly.includes(cleanNum)) {
+      return acc;
+    }
+  }
+  return null;
+}
+
+function detectEwalletFromEmail(text: string): string | null {
+  const lower = text.toLowerCase();
+  if (/\b(gopay|go-pay|gpy)\b/i.test(lower)) return "gopay";
+  if (/\b(shopeepay|shopee pay|spay|shopee)\b/i.test(lower)) return "shopeepay";
+  if (/\bdana\b(?!\s*(?:keluar|masuk))/i.test(lower)) return "dana";
+  if (/\b(ovo|ovo cash)\b/i.test(lower)) return "ovo";
+  if (/\b(linkaja|link aja)\b/i.test(lower)) return "linkaja";
+  return null;
+}
+
+function isForeignPhoneInEmail(
+  text: string,
+  ewalletAcc: OwnedAccountEmailLite,
+): boolean {
+  const ownDigits = (ewalletAcc.accountNumber ?? "").replace(/\D/g, "");
+  const ownCore = ownDigits.replace(/^(?:62|0)/, "");
+  if (ownCore.length < 8) return false;
+
+  const phoneMatches = [
+    ...text.matchAll(
+      /(?:^|[^0-9])(08\d{7,12}|628\d{7,12}|60808\d{7,12})(?=$|[^0-9])/g,
+    ),
+  ].map((m) => m[1]!);
+  if (phoneMatches.length === 0) return false;
+  return !phoneMatches.some((p) => p.endsWith(ownCore));
+}
+
+function parseStructuredEmailFields(
+  fromAddr: string,
+  subject: string,
+  bodyText: string,
+  ownedAccounts: OwnedAccountEmailLite[],
+): {
+  isFailed: boolean;
+  txCategory: "QRIS_PAYMENT" | "E_WALLET_TOPUP" | "BANK_TRANSFER" | "OTHER";
+  amount: number;
+  adminFee: number;
+  externalRef: string | null;
+  sourceAccount: OwnedAccountEmailLite | null;
+  destAccount: OwnedAccountEmailLite | null;
+  type: "income" | "expense" | "transfer";
+  pillar: CreateTransactionBody["pillar"];
+  description: string | null;
+} {
+  const combined = `${subject}\n${bodyText}`;
+  const statusVal = extractLabeledField(combined, "status");
+  const isFailed = Boolean(
+    statusVal &&
+    /\b(gagal|failed|ditolak|batal|unsuccessful)\b/i.test(statusVal),
+  );
+
+  const isBsi =
+    fromAddr.includes("bsi") ||
+    /bank syariah indonesia|\bbsi\b/i.test(combined);
+  const bankTag = isBsi ? "bsi" : "bank";
+
+  const refMatch =
+    /\b(FT[A-Z0-9]{6,}|GP[-A-Z0-9]{6,}|TRX[-A-Z0-9]{6,})\b/i.exec(combined);
+  const rawRef = refMatch?.[1]?.toUpperCase() ?? null;
+
+  const nominal = extractAmountFromEmail(combined);
+  const feeRaw = extractLabeledField(
+    combined,
+    "biaya\\s+admin|biaya\\s+transfer|biaya\\s+transaksi|admin\\s+fee",
+  );
+  const adminFee = parseIndoCurrency(feeRaw ?? undefined);
+
+  const sourceField = extractLabeledField(
+    combined,
+    "sumber\\s+dana|pengirim|rekening\\s+sumber|dari\\s+rekening",
+  );
+  const sourceAccount =
+    matchAccountByMaskedDigits(
+      `${sourceField ?? ""}\n${combined}`,
+      ownedAccounts,
+      isBsi ? "bsi" : null,
+    ) ?? null;
+
+  const isQris = /\bqris\b|\bmpan\b|\brrn\b|\bacquirer\b/i.test(combined);
+  const isEwalletTopup =
+    !isQris &&
+    /\b(top-?up|isi saldo|pembelian saldo)\b/i.test(combined) &&
+    Boolean(detectEwalletFromEmail(combined));
+  const isBankTransfer =
+    !isQris &&
+    !isEwalletTopup &&
+    /\b(transfer|bi-?fast|real-?time online|sesama bank|pemindahbukuan)\b/i.test(
+      combined,
+    );
+
+  const isIncome =
+    !isQris &&
+    /\b(dana masuk|uang masuk|transfer masuk|kredit|credit|gaji|terima dana)\b/i.test(
+      combined,
+    ) &&
+    !/\b(dana keluar|pembayaran berhasil|transfer berhasil)\b/i.test(combined);
+
+  let txCategory:
+    | "QRIS_PAYMENT"
+    | "E_WALLET_TOPUP"
+    | "BANK_TRANSFER"
+    | "OTHER" = "OTHER";
+  let type: "income" | "expense" | "transfer" = isIncome ? "income" : "expense";
+  let pillar: CreateTransactionBody["pillar"] = isIncome
+    ? "income"
+    : "survival";
+  let destAccount: OwnedAccountEmailLite | null = null;
+  let description: string | null = null;
+
+  if (isQris) {
+    txCategory = "QRIS_PAYMENT";
+    type = "expense";
+    pillar = "survival";
+    const merchant =
+      extractLabeledField(combined, "merchant|nama\\s+merchant|toko") ??
+      subject;
+    const loc = extractLabeledField(combined, "lokasi|kota|location");
+    description = `[${isBsi ? "BSI " : ""}QRIS] ${merchant}${loc ? ` (${loc})` : ""}${rawRef ? ` ${rawRef}` : ""}`;
+  } else if (isEwalletTopup) {
+    txCategory = "E_WALLET_TOPUP";
+    const ewalletProv = detectEwalletFromEmail(combined);
+    const recipientField =
+      extractLabeledField(
+        combined,
+        "penerima\\s*/?\\s*no\\.?\\s*hp|penerima|tujuan\\s+top-?up|no\\.?\\s*handphone",
+      ) ?? combined;
+    const ewalletAcc = ewalletProv
+      ? (ownedAccounts.find(
+          (a) =>
+            a.type === "ewallet" &&
+            (a.provider.toLowerCase().includes(ewalletProv) ||
+              a.name.toLowerCase().includes(ewalletProv)),
+        ) ?? null)
+      : null;
+
+    if (ewalletAcc && !isForeignPhoneInEmail(recipientField, ewalletAcc)) {
+      type = "transfer";
+      pillar = "neutral";
+      destAccount = ewalletAcc;
+    } else {
+      type = "expense";
+      pillar = "survival";
+    }
+    description = `[${isBsi ? "BSI" : "Email"}] Top-Up ${(ewalletProv ?? "E-Wallet").toUpperCase()}${recipientField && recipientField !== combined ? ` - ${recipientField}` : ""}${rawRef ? ` ${rawRef}` : ""}`;
+  } else if (isBankTransfer) {
+    txCategory = "BANK_TRANSFER";
+    const recipientField = extractLabeledField(
+      combined,
+      "penerima|rekening\\s+tujuan|bank\\s+tujuan",
+    );
+    const notesField = extractLabeledField(
+      combined,
+      "keterangan|berita\\s+transfer|berita|catatan",
+    );
+    if (recipientField) {
+      const matchedDest = matchAccountByMaskedDigits(
+        recipientField,
+        ownedAccounts,
+      );
+      if (matchedDest && matchedDest.id !== sourceAccount?.id) {
+        type = "transfer";
+        pillar = "neutral";
+        destAccount = matchedDest;
+      }
+    }
+    description = `[${isBsi ? "BSI" : "Email"}] Transfer${recipientField ? ` ke ${recipientField}` : ""}${notesField ? ` (${notesField})` : ""}${rawRef ? ` ${rawRef}` : ""}`;
+  }
+
+  const externalRef =
+    rawRef && nominal > 0
+      ? `${bankTag}:${rawRef}:${type === "income" ? "in" : "out"}:${nominal}`
+      : null;
+
+  return {
+    isFailed,
+    txCategory,
+    amount: nominal,
+    adminFee,
+    externalRef,
+    sourceAccount: type === "income" ? null : sourceAccount,
+    destAccount: type === "income" ? sourceAccount : destAccount,
+    type,
+    pillar,
+    description: description ? description.replace(/\s+/g, " ").trim() : null,
+  };
 }
 
 function toJakartaYmd(date: Date): string {
@@ -108,12 +371,7 @@ function toJakartaYmd(date: Date): string {
 
 async function classifyBatchWithGemini(
   candidates: TempEmailCandidate[],
-  ownedAccounts: {
-    id: number;
-    name: string;
-    provider: string;
-    accountNumber: string | null;
-  }[],
+  ownedAccounts: OwnedAccountEmailLite[],
 ): Promise<Map<number, AiClassifiedEmail> | null> {
   const geminiCfg = await integrationsService.getGeminiConfig();
   if (!geminiCfg.isEnabled || !geminiCfg.apiKey || candidates.length === 0) {
@@ -121,27 +379,35 @@ async function classifyBatchWithGemini(
   }
 
   try {
-    const accountsCompact = ownedAccounts.map((a) => ({
-      id: a.id,
-      name: a.name,
-      provider: a.provider,
-    }));
+    const accountsCompact = ownedAccounts.map((a) => {
+      const cleanNum = (a.accountNumber ?? "").replace(/\D/g, "");
+      return {
+        id: a.id,
+        name: a.name,
+        type: a.type,
+        provider: a.provider,
+        last4: cleanNum.length >= 4 ? cleanNum.slice(-4) : null,
+      };
+    });
     const emailsCompact = candidates.map((c) => ({
       idx: c.idx,
       from: c.fromAddr,
       subject: c.subject.slice(0, 140),
-      snippet: c.snippet.slice(0, 900),
+      snippet: c.snippet.slice(0, 1200),
     }));
 
     const prompt = `Classify these Indonesian bank/e-wallet notification emails into JSON array.
-Owned accounts: ${JSON.stringify(accountsCompact)}
+Owned accounts (use "last4" to match masked accounts like ******8795): ${JSON.stringify(accountsCompact)}
 Emails: ${JSON.stringify(emailsCompact)}
 Rules:
-- If an email is promo/OTP/newsletter (not a money transaction), set "isTransaction":false.
-- If transferring/topup between two owned accounts, set "type":"transfer" and "pillar":"neutral".
+- If promo/OTP/newsletter OR Status is Gagal/Failed, set "isTransaction":false (or "status":"FAILED").
+- Classify txCategory as "QRIS_PAYMENT" | "E_WALLET_TOPUP" | "BANK_TRANSFER" | "OTHER".
+- QRIS_PAYMENT is ALWAYS "type":"expense" (never transfer), include merchant name & location in description.
+- For E_WALLET_TOPUP / BANK_TRANSFER, separate "amount" (nominal) and "adminFee" (biaya admin/transfer, 0 if none). Only set "type":"transfer" & "pillar":"neutral" if transferring/topping up to one of the user's own accounts (not another person's phone/bank).
+- Extract "externalRef" (e.g. FT26337MKY7F) if present.
 - Allowed pillars: "survival","optional","culture","unexpected","income","neutral".
 Return ONLY a JSON array of objects:
-[{"idx":number,"isTransaction":boolean,"type":"income"|"expense"|"transfer","pillar":string,"amount":number,"description":string,"sourceAccountId":number|null,"destAccountId":number|null}]`;
+[{"idx":number,"isTransaction":boolean,"status":"SUCCESS"|"FAILED","txCategory":string,"type":"income"|"expense"|"transfer","pillar":string,"amount":number,"adminFee":number,"externalRef":string|null,"description":string,"sourceAccountId":number|null,"destAccountId":number|null}]`;
 
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiCfg.model)}:generateContent?key=${encodeURIComponent(geminiCfg.apiKey)}`,
@@ -313,10 +579,11 @@ export const emailSyncService = {
             (typeof parsed.html === "string" ? htmlToText(parsed.html) : "");
           const subject = (parsed.subject ?? fromAddr).trim();
           const compactSnippet = bodyText
-            .replace(/\s+/g, " ")
+            .replace(/[ \t]+/g, " ")
+            .replace(/\n\s*\n+/g, "\n")
             .trim()
-            .slice(0, 1200);
-          const regexAmount = extractAmountFromEmail(`${subject} ${bodyText}`);
+            .slice(0, 1600);
+          const regexAmount = extractAmountFromEmail(`${subject}\n${bodyText}`);
 
           candidates.push({
             idx: candidates.length,
@@ -356,7 +623,21 @@ export const emailSyncService = {
 
       for (const item of stagedCandidates) {
         const aiPick = aiMap.get(item.idx);
-        if (aiPick && aiPick.isTransaction === false) {
+        if (
+          aiPick &&
+          (aiPick.isTransaction === false || aiPick.status === "FAILED")
+        ) {
+          skipped += 1;
+          continue;
+        }
+
+        const structured = parseStructuredEmailFields(
+          item.fromAddr,
+          item.subject,
+          item.snippet,
+          ownedAccounts,
+        );
+        if (structured.isFailed) {
           skipped += 1;
           continue;
         }
@@ -364,83 +645,112 @@ export const emailSyncService = {
         const amount =
           aiPick?.amount && aiPick.amount > 0
             ? aiPick.amount
-            : item.regexAmount;
+            : structured.amount > 0
+              ? structured.amount
+              : item.regexAmount;
         if (!amount || amount <= 0) {
           skipped += 1;
           continue;
         }
 
-        const lower = `${item.subject} ${item.snippet}`.toLowerCase();
-        const isMerchantPayment =
-          /\b(warung|rumah makan|resto|restoran|cafe|kafe|kopi|coffee|bakso|mie|nasi|ayam|soto|sate|gofood|grabfood|shopeefood|qris|merchant|indomaret|alfamart|supermarket|minimarket|toko|laundry|parkir|bensin|spbu|pertamina)\b/i.test(
-            lower,
-          ) &&
-          !/\b(topup|top up|isi saldo|pindah saldo|rekening sendiri)\b/i.test(
-            lower,
-          );
-
-        const matchedAccounts = ownedAccounts.filter((acc) => {
-          const cleanNum = (acc.accountNumber ?? "").replace(/\D/g, "");
-          const tokens = [
-            acc.name.toLowerCase(),
-            acc.provider.toLowerCase(),
-            ...(cleanNum.length >= 4 ? [cleanNum, cleanNum.slice(-4)] : []),
-            ...acc.aliases.map((a) => a.toLowerCase()),
-          ];
-          return tokens.some((tok) => {
-            const clean = tok.trim();
-            if (clean.length < 2) return false;
-            const re = new RegExp(
-              `(?:^|[^a-z0-9])${clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^a-z0-9])`,
-              "i",
-            );
-            return re.test(lower);
-          });
-        });
-
-        const fallbackSource = matchedAccounts[0] ?? null;
-        const fallbackDest =
-          !isMerchantPayment && matchedAccounts.length >= 2
-            ? matchedAccounts[1]
-            : null;
-        const isTransferHint =
-          !isMerchantPayment &&
-          /\b(transfer|topup|top up|isi saldo|berhasil kirim)\b/.test(lower) &&
-          Boolean(fallbackDest);
-        const isIncomeHint =
-          !isTransferHint &&
-          /\b(dana masuk|uang masuk|kredit|credit|gaji|terima dana)\b/.test(
-            lower,
-          );
+        const adminFee =
+          aiPick?.adminFee && aiPick.adminFee > 0
+            ? aiPick.adminFee
+            : structured.adminFee;
 
         const txType =
-          aiPick?.type ??
-          (isTransferHint ? "transfer" : isIncomeHint ? "income" : "expense");
+          structured.txCategory === "QRIS_PAYMENT"
+            ? "expense"
+            : (aiPick?.type ?? structured.type);
         const txPillar =
-          aiPick?.pillar ??
-          (txType === "transfer"
+          txType === "transfer"
             ? "neutral"
             : txType === "income"
               ? "income"
-              : "survival");
+              : (aiPick?.pillar ?? structured.pillar);
+
+        const rawRef = aiPick?.externalRef?.trim().toUpperCase() ?? null;
+        const bankTag =
+          item.fromAddr.includes("bsi") ||
+          /bank syariah indonesia|\bbsi\b/i.test(item.snippet)
+            ? "bsi"
+            : "bank";
+        const externalRef =
+          structured.externalRef ??
+          (rawRef
+            ? `${bankTag}:${rawRef}:${txType === "income" ? "in" : "out"}:${amount}`
+            : null);
+
+        if (externalRef) {
+          const dupByRef = await prisma.financeTransaction.findFirst({
+            where: { externalRef },
+            select: { id: true },
+          });
+          if (dupByRef) {
+            skipped += 1;
+            continue;
+          }
+        }
+
+        const sourceAccountId =
+          txType === "income"
+            ? null
+            : (aiPick?.sourceAccountId ?? structured.sourceAccount?.id ?? null);
+        const destAccountId =
+          txType === "income"
+            ? (aiPick?.destAccountId ?? structured.destAccount?.id ?? null)
+            : txType === "transfer"
+              ? (aiPick?.destAccountId ?? structured.destAccount?.id ?? null)
+              : null;
 
         const created = await financeService.createTransaction({
           type: txType,
           pillar: txPillar,
           amount,
           description: (
-            aiPick?.description?.trim() || `[Email] ${item.subject}`
+            aiPick?.description?.trim() ||
+            structured.description ||
+            `[Email] ${item.subject}`
           ).slice(0, 480),
           transactionDate: new Date(item.dateIso),
-          sourceAccountId:
-            aiPick?.sourceAccountId ?? fallbackSource?.id ?? null,
-          destAccountId: aiPick?.destAccountId ?? fallbackDest?.id ?? null,
+          sourceAccountId,
+          destAccountId,
         });
 
         await prisma.financeTransaction.update({
           where: { id: created.id },
-          data: { emailMessageId: item.messageId },
+          data: {
+            emailMessageId: item.messageId,
+            ...(externalRef ? { externalRef } : {}),
+          },
         });
+
+        if (adminFee > 0 && sourceAccountId) {
+          const feeRef = rawRef ? `${bankTag}:${rawRef}:out:${adminFee}` : null;
+          const dupFee = feeRef
+            ? await prisma.financeTransaction.findFirst({
+                where: { externalRef: feeRef },
+                select: { id: true },
+              })
+            : null;
+          if (!dupFee) {
+            const feeTx = await financeService.createTransaction({
+              type: "expense",
+              pillar: "unexpected",
+              amount: adminFee,
+              description: `Biaya Admin (${created.description.slice(0, 80)})`,
+              transactionDate: new Date(item.dateIso),
+              sourceAccountId,
+              destAccountId: null,
+            });
+            if (feeRef) {
+              await prisma.financeTransaction.update({
+                where: { id: feeTx.id },
+                data: { externalRef: feeRef },
+              });
+            }
+          }
+        }
 
         imported += 1;
         if (created.isInternalTransfer) {
