@@ -128,6 +128,11 @@ export const financeController = {
     return res200(reply, "Transaction deleted", data);
   },
 
+  resetTransactions: async (_request: FastifyRequest, reply: FastifyReply) => {
+    const data = await financeService.resetTransactions();
+    return res200(reply, "All transactions reset", data);
+  },
+
   listWishlists: async (_request: FastifyRequest, reply: FastifyReply) => {
     const data = await financeService.listWishlists();
     return res200(reply, "Wishlists fetched", data);

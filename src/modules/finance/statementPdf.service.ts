@@ -270,7 +270,11 @@ export const statementPdfService = {
   async parseBase64Pdf(
     fileBase64: string,
     sourceLabel: "gopay" | "bsi" | "bank" | "other",
-  ): Promise<{ rows: ParsedPdfStatementRow[]; extractedChars: number }> {
+  ): Promise<{
+    rows: ParsedPdfStatementRow[];
+    extractedChars: number;
+    parserMode: "heuristic" | "gemini";
+  }> {
     const cleanB64 = fileBase64.replace(/^data:application\/pdf;base64,/i, "");
     const buffer = Buffer.from(cleanB64, "base64");
     if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
@@ -303,14 +307,19 @@ export const statementPdfService = {
       },
     });
 
+    let parserMode: "heuristic" | "gemini" = "heuristic";
     let rows = parsePdfLinesHeuristic(text, ownedAccounts);
     if (rows.length === 0) {
       rows = await parseWithGeminiFallback(text, sourceLabel, ownedAccounts);
+      if (rows.length > 0) {
+        parserMode = "gemini";
+      }
     }
 
     return {
       rows,
       extractedChars: text.length,
+      parserMode,
     };
   },
 };

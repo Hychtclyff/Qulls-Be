@@ -102,6 +102,11 @@ export async function financeRoutes(app: FastifyInstance) {
     financeController.updateTransaction,
   );
   server.delete(
+    `${prefix}/transactions`,
+    { preHandler: [requireAuth] },
+    financeController.resetTransactions,
+  );
+  server.delete(
     `${prefix}/transactions/:id`,
     { preHandler: [requireAuth], schema: { params: financeIdParamsSchema } },
     financeController.deleteTransaction,

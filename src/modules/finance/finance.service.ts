@@ -592,6 +592,17 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
     });
   },
 
+  async resetTransactions() {
+    const all = await prisma.financeTransaction.findMany();
+    return prisma.$transaction(async (tx) => {
+      for (const item of all) {
+        await applyBalanceImpact(tx, item, -1);
+      }
+      const deleted = await tx.financeTransaction.deleteMany({});
+      return { deletedCount: deleted.count };
+    });
+  },
+
   async analyzeInternalTransfers() {
     const [accounts, candidates] = await Promise.all([
       prisma.financeAccount.findMany({ orderBy: { id: "asc" } }),
