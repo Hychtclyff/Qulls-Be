@@ -87,10 +87,39 @@ const MERCHANT_OR_FOOD_GUARD_REGEX =
   /\b(warung|rumah makan|resto|restoran|cafe|kafe|kopi|coffee|bakso|mie|nasi|ayam|soto|sate|gofood|grabfood|shopeefood|qris|merchant|indomaret|alfamart|supermarket|minimarket|toko|laundry|parkir|bensin|spbu|pertamina)\b/i;
 
 const NON_TRANSFER_GUARD_REGEX =
-  /\b(biaya|admin|administrasi|notifikasi sms|purchase|pembelian|pembayaran pokok|sewa musy|angsuran|cicilan|multiposting|uang saku|gaji|salary)\b|\.fee\d+/i;
+  /\b(biaya|admin|administrasi|notifikasi sms|purchase|pembelian|pembayaran pokok|sewa musy|angsuran|cicilan|multiposting|uang saku|gaji|salary|tarik tunai)\b|\.fee\d+/i;
 
 function stripSourceTagPrefix(text: string): string {
   return text.replace(/^\[[^\]]+\]\s*/g, "").trim();
+}
+
+function stripBankNoiseForKeyword(text: string): string {
+  return stripSourceTagPrefix(text)
+    .replace(/\bdana\s+(?:keluar|masuk)\s*\|?\s*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function detectEwalletProviderByKeyword(descLower: string): string | null {
+  if (/\b(gopay|go-pay|gpy)\b/i.test(descLower)) return "gopay";
+  if (
+    /\b(shopeepay|shopee pay|spay|shopeepayh2h|shopeeh2h|shopee)\b/i.test(
+      descLower,
+    )
+  ) {
+    return "shopeepay";
+  }
+  if (
+    /\b(dana\s*topup|dana\s*top\s*up|saldo\s*dana|dana\s*indonesia|top\s*up\s*dana|isi\s*saldo\s*dana)\b/i.test(
+      descLower,
+    ) ||
+    /\bdana\b(?!\s*(?:keluar|masuk))/i.test(descLower)
+  ) {
+    return "dana";
+  }
+  if (/\b(ovo|ovo cash)\b/i.test(descLower)) return "ovo";
+  if (/\b(linkaja|link aja)\b/i.test(descLower)) return "linkaja";
+  return null;
 }
 
 function getStrictDestinationTokens(acc: {
@@ -106,15 +135,20 @@ function getStrictDestinationTokens(acc: {
     .map((a) => a.trim().toLowerCase())
     .filter((a) => {
       if (a.length < 2) return false;
-      if (acc.type === "ewallet") return true;
+      if (acc.type === "ewallet") {
+        // Never use phone numbers as e-wallet differentiators (same number is shared across GoPay/DANA/ShopeePay)
+        return !/^\d+$/.test(a);
+      }
       return !GENERIC_BANK_TOKENS.has(a) && !/^\d{1,5}$/.test(a);
     });
 
   const tokens = [
-    ...(nameLower.length >= 4 && !GENERIC_BANK_TOKENS.has(nameLower)
+    ...(acc.type !== "ewallet" &&
+    nameLower.length >= 4 &&
+    !GENERIC_BANK_TOKENS.has(nameLower)
       ? [nameLower]
       : []),
-    ...(cleanNum.length >= 6 ? [cleanNum] : []),
+    ...(acc.type !== "ewallet" && cleanNum.length >= 6 ? [cleanNum] : []),
     ...specificAliases,
   ];
 
@@ -327,23 +361,37 @@ export const financeService = {
     let destAccountId = payload.destAccountId ?? null;
 
     // Smart detection: if description mentions a destination owned e-wallet/bank on topup/transfer
-    const lowerDesc = stripSourceTagPrefix(payload.description).toLowerCase();
+    const lowerDesc = stripBankNoiseForKeyword(
+      payload.description,
+    ).toLowerCase();
     const isNonTransfer =
       NON_TRANSFER_GUARD_REGEX.test(lowerDesc) ||
       (MERCHANT_OR_FOOD_GUARD_REGEX.test(lowerDesc) &&
         !EXPLICIT_SELF_TOPUP_REGEX.test(lowerDesc));
     const isTransferKeyword =
       !isNonTransfer &&
-      /\b(transfer|tf|topup|top up|isi saldo|pindah saldo|tarik tunai)\b/.test(
-        lowerDesc,
-      );
+      /\b(transfer|tf|topup|top up|isi saldo|pindah saldo)\b/.test(lowerDesc);
 
     if (!destAccountId && isTransferKeyword) {
-      const matchedDest = allAccounts.find((acc) => {
-        if (acc.id === sourceAccountId) return false;
-        const tokens = getStrictDestinationTokens(acc);
-        return tokens.some((tok) => findTokenWordIndex(lowerDesc, tok) !== -1);
-      });
+      const ewalletKeyword = detectEwalletProviderByKeyword(lowerDesc);
+      const matchedEwallet = ewalletKeyword
+        ? allAccounts.find(
+            (acc) =>
+              acc.id !== sourceAccountId &&
+              acc.type === "ewallet" &&
+              (acc.provider.toLowerCase().includes(ewalletKeyword) ||
+                acc.name.toLowerCase().includes(ewalletKeyword)),
+          )
+        : undefined;
+      const matchedDest =
+        matchedEwallet ??
+        allAccounts.find((acc) => {
+          if (acc.id === sourceAccountId) return false;
+          const tokens = getStrictDestinationTokens(acc);
+          return tokens.some(
+            (tok) => findTokenWordIndex(lowerDesc, tok) !== -1,
+          );
+        });
       if (matchedDest) {
         destAccountId = matchedDest.id;
       }
@@ -670,15 +718,27 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
   },
 
   async analyzeInternalTransfers() {
-    const [accounts, candidates] = await Promise.all([
+    const [accounts, allTransactions] = await Promise.all([
       prisma.financeAccount.findMany({ orderBy: { id: "asc" } }),
       prisma.financeTransaction.findMany({
-        where: { isInternalTransfer: false },
         orderBy: { transactionDate: "desc" },
       }),
     ]);
 
     const findMatchingDestinationAccounts = (descLower: string) => {
+      const ewalletKeyword = detectEwalletProviderByKeyword(descLower);
+      if (ewalletKeyword) {
+        const keywordMatch = accounts.find(
+          (acc) =>
+            acc.type === "ewallet" &&
+            (acc.provider.toLowerCase().includes(ewalletKeyword) ||
+              acc.name.toLowerCase().includes(ewalletKeyword)),
+        );
+        if (keywordMatch) {
+          return [keywordMatch];
+        }
+      }
+
       const hits: { acc: (typeof accounts)[number]; idx: number }[] = [];
       for (const acc of accounts) {
         let bestIdx = Number.POSITIVE_INFINITY;
@@ -690,7 +750,6 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
           hits.push({ acc, idx: bestIdx });
         }
       }
-      // Prefer e-wallet destination matches before bank account number matches when both appear (e.g. GPY-MB-UBP / SHOPEEPAYH2H)
       return hits
         .sort((a, b) => {
           if (a.acc.type === "ewallet" && b.acc.type !== "ewallet") return -1;
@@ -709,14 +768,106 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
     }[] = [];
 
     const transferKeywordRegex =
-      /\b(transfer|tf|topup|top up|isi saldo|pindah|va|virtual account|pemindahbukuan|gpy|shopeepayh2h)\b/i;
+      /\b(transfer|tf|topup|top up|isi saldo|pindah|va|virtual account|pemindahbukuan|gpy|shopeepayh2h|shopeeh2h)\b/i;
+
+    // 1. Audit & repair existing transfers in DB (fix wrong e-wallet destination & revert false transfers like Tarik Tunai / TRF to others)
+    const existingTransfers = allTransactions.filter(
+      (t) => t.isInternalTransfer || t.type === "transfer",
+    );
+    for (const item of existingTransfers) {
+      // Keep standalone e-wallet top-up records (e.g. [GoPay] GoPay top up with no sourceAccountId)
+      if (!item.sourceAccountId && item.destAccountId) continue;
+
+      const descLower = stripBankNoiseForKeyword(
+        item.description,
+      ).toLowerCase();
+      const isNonTransfer = NON_TRANSFER_GUARD_REGEX.test(descLower);
+      const isMerchantPayment =
+        MERCHANT_OR_FOOD_GUARD_REGEX.test(descLower) &&
+        !EXPLICIT_SELF_TOPUP_REGEX.test(descLower);
+
+      const sourceAcc =
+        accounts.find((a) => a.id === item.sourceAccountId) ?? null;
+      const matched = findMatchingDestinationAccounts(descLower);
+      const validDest = matched.find((m) => m.id !== sourceAcc?.id) ?? null;
+      const sameAccountBroken =
+        item.sourceAccountId !== null &&
+        item.sourceAccountId === item.destAccountId;
+
+      if (
+        isNonTransfer ||
+        isMerchantPayment ||
+        sameAccountBroken ||
+        !validDest
+      ) {
+        if (sourceAcc) {
+          const isFee = /\b(biaya|admin|administrasi)\b|\.fee\d+/i.test(
+            descLower,
+          );
+          await prisma.$transaction(async (tx) => {
+            await applyBalanceImpact(tx, item, -1);
+            await tx.financeTransaction.update({
+              where: { id: item.id },
+              data: {
+                type: "expense",
+                pillar: isFee ? "unexpected" : "survival",
+                isInternalTransfer: false,
+                destAccountId: null,
+              },
+            });
+            await applyBalanceImpact(
+              tx,
+              {
+                type: "expense",
+                amount: item.amount,
+                isInternalTransfer: false,
+                sourceAccountId: sourceAcc.id,
+                destAccountId: null,
+              },
+              1,
+            );
+          });
+        }
+        continue;
+      }
+
+      if (sourceAcc && validDest && item.destAccountId !== validDest.id) {
+        await prisma.$transaction(async (tx) => {
+          await applyBalanceImpact(tx, item, -1);
+          const updated = await tx.financeTransaction.update({
+            where: { id: item.id },
+            data: {
+              type: "transfer",
+              pillar: "neutral",
+              isInternalTransfer: true,
+              sourceAccountId: sourceAcc.id,
+              destAccountId: validDest.id,
+            },
+          });
+          await applyBalanceImpact(tx, updated, 1);
+        });
+
+        converted.push({
+          id: item.id,
+          description: item.description,
+          amount: item.amount,
+          fromAccount: sourceAcc.name,
+          toAccount: validDest.name,
+        });
+      }
+    }
+
+    // 2. Scan non-transfer transactions for genuine internal transfers (keyword-first for e-wallets)
+    const candidates = allTransactions.filter(
+      (t) => !t.isInternalTransfer && t.type !== "transfer",
+    );
 
     for (const item of candidates) {
-      // Never convert income rows into internal transfers via description token guessing;
-      // cross-account income+expense pairs are reported in potentialPairs / handled on import.
       if (item.type === "income") continue;
 
-      const descLower = stripSourceTagPrefix(item.description).toLowerCase();
+      const descLower = stripBankNoiseForKeyword(
+        item.description,
+      ).toLowerCase();
       if (NON_TRANSFER_GUARD_REGEX.test(descLower)) continue;
 
       const isMerchantPayment =
@@ -724,7 +875,9 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
         !EXPLICIT_SELF_TOPUP_REGEX.test(descLower);
       if (isMerchantPayment) continue;
 
-      const hasTransferHint = transferKeywordRegex.test(descLower);
+      const ewalletKeyword = detectEwalletProviderByKeyword(descLower);
+      const hasTransferHint =
+        transferKeywordRegex.test(descLower) || Boolean(ewalletKeyword);
       if (!hasTransferHint) continue;
 
       const matched = findMatchingDestinationAccounts(descLower);
