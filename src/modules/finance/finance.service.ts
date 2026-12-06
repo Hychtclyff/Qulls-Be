@@ -740,21 +740,34 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
   },
 
   async importStatement(payload: ImportStatementBody) {
-    if (payload.accountId) {
-      const account = await prisma.financeAccount.findUnique({
-        where: { id: payload.accountId },
-      });
-      if (!account) throw new Error404("Account not found");
+    const accounts = await prisma.financeAccount.findMany();
+    const accountById = new Map(accounts.map((a) => [a.id, a]));
+
+    if (payload.accountId && !accountById.has(payload.accountId)) {
+      throw new Error404("Account not found");
     }
 
     const existing = await prisma.financeTransaction.findMany({
       select: {
+        id: true,
+        type: true,
+        pillar: true,
         amount: true,
         description: true,
         transactionDate: true,
+        sourceAccountId: true,
+        destAccountId: true,
+        isInternalTransfer: true,
+        emailMessageId: true,
+        externalRef: true,
       },
     });
 
+    const existingRefs = new Set(
+      existing
+        .map((tx) => tx.externalRef)
+        .filter((ref): ref is string => Boolean(ref)),
+    );
     const dedupKeys = new Set(
       existing.map((tx) => {
         const ymd = tx.transactionDate.toISOString().slice(0, 10);
@@ -765,6 +778,8 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
     let imported = 0;
     let skipped = 0;
     let internalTransfers = 0;
+    let pairedTopups = 0;
+    let crossSourceSkipped = 0;
 
     const prefixTag =
       payload.sourceLabel === "gopay"
@@ -775,21 +790,125 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
             ? "[Bank] "
             : "";
 
+    const topupHintRegex =
+      /\b(top\s*up|isi saldo|transfer masuk|pemindahbukuan|bca|bsi|mandiri|bri|bni|seabank|jago)\b/i;
+    const bankTopupOutRegex =
+      /\b(gopay|dana|ovo|shopeepay|linkaja|top\s*up|isi saldo|pemindahbukuan)\b/i;
+
     for (const row of payload.rows) {
       const targetAccountId = row.accountId ?? payload.accountId ?? null;
+      const targetAccount = targetAccountId
+        ? accountById.get(targetAccountId)
+        : null;
       const parsedDate = new Date(row.date);
       const txDate = Number.isNaN(parsedDate.getTime())
         ? new Date()
         : parsedDate;
+      const txTime = txDate.getTime();
       const ymd = txDate.toISOString().slice(0, 10);
       const desc = row.description.startsWith("[")
         ? row.description
         : `${prefixTag}${row.description}`;
       const key = `${ymd}|${row.amount}|${desc.trim().toLowerCase()}`;
 
-      if (dedupKeys.has(key)) {
+      // 1. Strict externalRef dedup (allows 2 same-day identical purchases if ref differs)
+      if (row.externalRef && existingRefs.has(row.externalRef)) {
         skipped += 1;
         continue;
+      }
+
+      // 2. Fallback exact content dedup when no unique externalRef is present
+      if (!row.externalRef && dedupKeys.has(key)) {
+        skipped += 1;
+        continue;
+      }
+
+      // 3. Cross-source Email <-> Statement dedup (±24h, same account, same amount, same type)
+      const emailDuplicate = existing.find((tx) => {
+        if (!tx.emailMessageId) return false;
+        const sameAccount =
+          targetAccountId === null ||
+          tx.sourceAccountId === targetAccountId ||
+          tx.destAccountId === targetAccountId;
+        const within24h =
+          Math.abs(tx.transactionDate.getTime() - txTime) <=
+          24 * 60 * 60 * 1000;
+        return (
+          sameAccount &&
+          within24h &&
+          tx.amount === row.amount &&
+          tx.type === row.type
+        );
+      });
+      if (emailDuplicate) {
+        skipped += 1;
+        crossSourceSkipped += 1;
+        continue;
+      }
+
+      // 4. BSI Pivot Top-Up Pairing:
+      // If importing an e-wallet income (Top Up / Isi Saldo), pair with BSI/bank expense (±24h, exact or <= Rp 2.500 admin fee)
+      const isEwalletTopupIn =
+        row.type === "income" &&
+        targetAccount?.type === "ewallet" &&
+        topupHintRegex.test(row.description);
+
+      if (isEwalletTopupIn && targetAccountId) {
+        const pivotMatch = existing.find((tx) => {
+          if (tx.isInternalTransfer || tx.type !== "expense") return false;
+          if (!tx.sourceAccountId || tx.sourceAccountId === targetAccountId) {
+            return false;
+          }
+          const within24h =
+            Math.abs(tx.transactionDate.getTime() - txTime) <=
+            24 * 60 * 60 * 1000;
+          const diff = tx.amount - row.amount;
+          const validAmount = diff === 0 || (diff > 0 && diff <= 2500);
+          return (
+            within24h && validAmount && bankTopupOutRegex.test(tx.description)
+          );
+        });
+
+        if (pivotMatch) {
+          const adminFee = pivotMatch.amount - row.amount;
+          await prisma.$transaction(async (tx) => {
+            await applyBalanceImpact(tx, pivotMatch, -1);
+            const updated = await tx.financeTransaction.update({
+              where: { id: pivotMatch.id },
+              data: {
+                type: "transfer",
+                pillar: "neutral",
+                isInternalTransfer: true,
+                amount: row.amount,
+                destAccountId: targetAccountId,
+              },
+            });
+            await applyBalanceImpact(tx, updated, 1);
+
+            if (adminFee > 0) {
+              const feeTx = await tx.financeTransaction.create({
+                data: {
+                  type: "expense",
+                  pillar: "unexpected",
+                  amount: adminFee,
+                  description: `Biaya Admin Top-Up (${targetAccount.name})`,
+                  transactionDate: txDate,
+                  sourceAccountId: pivotMatch.sourceAccountId,
+                  isInternalTransfer: false,
+                  status: "confirmed",
+                },
+              });
+              await applyBalanceImpact(tx, feeTx, 1);
+            }
+          });
+
+          pivotMatch.isInternalTransfer = true;
+          if (row.externalRef) existingRefs.add(row.externalRef);
+          dedupKeys.add(key);
+          pairedTopups += 1;
+          internalTransfers += 1;
+          continue;
+        }
       }
 
       const created = await this.createTransaction({
@@ -808,7 +927,28 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
         destAccountId: row.type === "income" ? targetAccountId : null,
       });
 
+      if (row.externalRef) {
+        await prisma.financeTransaction.update({
+          where: { id: created.id },
+          data: { externalRef: row.externalRef },
+        });
+        existingRefs.add(row.externalRef);
+      }
+
       dedupKeys.add(key);
+      existing.push({
+        id: created.id,
+        type: created.type,
+        pillar: created.pillar,
+        amount: created.amount,
+        description: created.description,
+        transactionDate: created.transactionDate,
+        sourceAccountId: created.sourceAccountId,
+        destAccountId: created.destAccountId,
+        isInternalTransfer: created.isInternalTransfer,
+        emailMessageId: null,
+        externalRef: row.externalRef ?? null,
+      });
       imported += 1;
       if (created.isInternalTransfer) {
         internalTransfers += 1;
@@ -820,6 +960,8 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
       imported,
       skipped,
       internalTransfers,
+      pairedTopups,
+      crossSourceSkipped,
     };
   },
 

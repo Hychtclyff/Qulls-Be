@@ -58,6 +58,7 @@ export const importStatementBodySchema = z.object({
         description: z.string().trim().min(1).max(500),
         amount: z.number().positive(),
         type: z.enum(["income", "expense", "transfer"]).default("expense"),
+        externalRef: z.string().trim().max(160).nullable().optional(),
         accountId: z.number().int().positive().nullable().optional(),
         pillar: z
           .enum([

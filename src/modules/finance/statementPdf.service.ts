@@ -8,6 +8,7 @@ export interface ParsedPdfStatementRow {
   description: string;
   amount: number;
   type: "income" | "expense" | "transfer";
+  externalRef?: string | null;
   accountId?: number | null;
   accountName?: string | null;
 }
@@ -222,12 +223,21 @@ function parsePdfLinesHeuristic(
       .trim()
       .slice(0, 480);
 
+    const refMatch =
+      /\b(FT[A-Z0-9]{6,}|GP[-A-Z0-9]{6,}|TRX[-A-Z0-9]{6,})\b/i.exec(
+        cleanedBody,
+      );
+    const externalRef = refMatch
+      ? `${sourceLabel}:${refMatch[1]!.toUpperCase()}`
+      : null;
+
     if (description.length >= 2 && amount >= 100) {
       rows.push({
         date: entry.date,
         description,
         amount,
         type: isCredit ? "income" : "expense",
+        externalRef,
         accountId: entry.account?.id ?? null,
         accountName: entry.account?.name ?? null,
       });
