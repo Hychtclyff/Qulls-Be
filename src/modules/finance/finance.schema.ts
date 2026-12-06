@@ -48,6 +48,34 @@ export const quickParseBodySchema = z.object({
 
 export type QuickParseBody = z.infer<typeof quickParseBodySchema>;
 
+export const importStatementBodySchema = z.object({
+  accountId: z.number().int().positive(),
+  sourceLabel: z.enum(["gopay", "bsi", "bank", "other"]).default("other"),
+  rows: z
+    .array(
+      z.object({
+        date: z.string().min(4),
+        description: z.string().trim().min(1).max(500),
+        amount: z.number().positive(),
+        type: z.enum(["income", "expense", "transfer"]).default("expense"),
+        pillar: z
+          .enum([
+            "survival",
+            "optional",
+            "culture",
+            "unexpected",
+            "income",
+            "neutral",
+          ])
+          .optional(),
+      }),
+    )
+    .min(1)
+    .max(500),
+});
+
+export type ImportStatementBody = z.infer<typeof importStatementBodySchema>;
+
 export const createWishlistBodySchema = z.object({
   itemName: z.string().trim().min(1).max(160),
   estimatedPrice: z.number().positive(),

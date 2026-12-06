@@ -10,6 +10,7 @@ import type {
   CreateRecurringBody,
   CreateTransactionBody,
   CreateWishlistBody,
+  ImportStatementBody,
   UpdateAccountBody,
   UpdateRecurringBody,
   UpdateTransactionBody,
@@ -57,6 +58,27 @@ function buildAutoAccountAliases(
       ].filter((t) => t.length >= 2),
     ),
   );
+}
+
+const MERCHANT_OR_FOOD_GUARD_REGEX =
+  /\b(warung|rumah makan|resto|restoran|cafe|kafe|kopi|coffee|bakso|mie|nasi|ayam|soto|sate|gofood|grabfood|shopeefood|qris|merchant|indomaret|alfamart|supermarket|minimarket|toko|laundry|parkir|bensin|spbu|pertamina)\b/i;
+
+const EXPLICIT_SELF_TOPUP_REGEX =
+  /\b(topup|top up|isi saldo|pindah saldo|rekening sendiri)\b/i;
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function findTokenWordIndex(textLower: string, token: string): number {
+  const clean = token.trim().toLowerCase();
+  if (clean.length < 2) return -1;
+  const re = new RegExp(
+    `(?:^|[^a-z0-9])${escapeRegExp(clean)}(?:$|[^a-z0-9])`,
+    "i",
+  );
+  const match = re.exec(textLower);
+  return match ? match.index : -1;
 }
 
 async function applyBalanceImpact(
@@ -592,7 +614,7 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
       for (const acc of accounts) {
         let bestIdx = Number.POSITIVE_INFINITY;
         for (const tok of accountTokens(acc)) {
-          const pos = descLower.indexOf(tok);
+          const pos = findTokenWordIndex(descLower, tok);
           if (pos !== -1 && pos < bestIdx) bestIdx = pos;
         }
         if (bestIdx < Number.POSITIVE_INFINITY) {
@@ -615,6 +637,11 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
 
     for (const item of candidates) {
       const descLower = item.description.toLowerCase();
+      const isMerchantPayment =
+        MERCHANT_OR_FOOD_GUARD_REGEX.test(descLower) &&
+        !EXPLICIT_SELF_TOPUP_REGEX.test(descLower);
+      if (isMerchantPayment) continue;
+
       const matched = findMatchingAccounts(descLower);
       const hasTransferHint = transferKeywordRegex.test(descLower);
 
@@ -627,10 +654,7 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
       }
       if (!destAcc) {
         const otherMatch = matched.find((m) => m.id !== sourceAcc?.id);
-        if (
-          otherMatch &&
-          (hasTransferHint || matched.length >= 2 || item.sourceAccountId)
-        ) {
+        if (otherMatch && (hasTransferHint || matched.length >= 2)) {
           destAcc = otherMatch;
         }
       }
@@ -701,6 +725,87 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
       converted,
       potentialPairsCount: potentialPairs.length,
       potentialPairs,
+    };
+  },
+
+  async importStatement(payload: ImportStatementBody) {
+    const account = await prisma.financeAccount.findUnique({
+      where: { id: payload.accountId },
+    });
+    if (!account) throw new Error404("Account not found");
+
+    const existing = await prisma.financeTransaction.findMany({
+      select: {
+        amount: true,
+        description: true,
+        transactionDate: true,
+      },
+    });
+
+    const dedupKeys = new Set(
+      existing.map((tx) => {
+        const ymd = tx.transactionDate.toISOString().slice(0, 10);
+        return `${ymd}|${tx.amount}|${tx.description.trim().toLowerCase()}`;
+      }),
+    );
+
+    let imported = 0;
+    let skipped = 0;
+    let internalTransfers = 0;
+
+    const prefixTag =
+      payload.sourceLabel === "gopay"
+        ? "[GoPay] "
+        : payload.sourceLabel === "bsi"
+          ? "[BSI] "
+          : payload.sourceLabel === "bank"
+            ? "[Bank] "
+            : "";
+
+    for (const row of payload.rows) {
+      const parsedDate = new Date(row.date);
+      const txDate = Number.isNaN(parsedDate.getTime())
+        ? new Date()
+        : parsedDate;
+      const ymd = txDate.toISOString().slice(0, 10);
+      const desc = row.description.startsWith("[")
+        ? row.description
+        : `${prefixTag}${row.description}`;
+      const key = `${ymd}|${row.amount}|${desc.trim().toLowerCase()}`;
+
+      if (dedupKeys.has(key)) {
+        skipped += 1;
+        continue;
+      }
+
+      const created = await this.createTransaction({
+        type: row.type,
+        pillar:
+          row.pillar ??
+          (row.type === "income"
+            ? "income"
+            : row.type === "transfer"
+              ? "neutral"
+              : "survival"),
+        amount: row.amount,
+        description: desc,
+        transactionDate: txDate,
+        sourceAccountId: row.type === "income" ? null : payload.accountId,
+        destAccountId: row.type === "income" ? payload.accountId : null,
+      });
+
+      dedupKeys.add(key);
+      imported += 1;
+      if (created.isInternalTransfer) {
+        internalTransfers += 1;
+      }
+    }
+
+    return {
+      totalRows: payload.rows.length,
+      imported,
+      skipped,
+      internalTransfers,
     };
   },
 

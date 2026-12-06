@@ -8,6 +8,7 @@ import {
   createTransactionBodySchema,
   createWishlistBodySchema,
   financeIdParamsSchema,
+  importStatementBodySchema,
   quickParseBodySchema,
   updateAccountBodySchema,
   updateRecurringBodySchema,
@@ -74,6 +75,11 @@ export async function financeRoutes(app: FastifyInstance) {
     `${prefix}/transactions/analyze-internal`,
     { preHandler: [requireAuth] },
     financeController.analyzeInternalTransfers,
+  );
+  server.post(
+    `${prefix}/transactions/import-statement`,
+    { preHandler: [requireAuth], schema: { body: importStatementBodySchema } },
+    financeController.importStatement,
   );
   server.patch(
     `${prefix}/transactions/:id`,

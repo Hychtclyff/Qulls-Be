@@ -5,6 +5,7 @@ import type {
   CreateRecurringBody,
   CreateTransactionBody,
   CreateWishlistBody,
+  ImportStatementBody,
   QuickParseBody,
   UpdateAccountBody,
   UpdateRecurringBody,
@@ -82,6 +83,14 @@ export const financeController = {
   ) => {
     const data = await financeService.analyzeInternalTransfers();
     return res200(reply, "Existing transactions analyzed", data);
+  },
+
+  importStatement: async (
+    request: FastifyRequest<{ Body: ImportStatementBody }>,
+    reply: FastifyReply,
+  ) => {
+    const data = await financeService.importStatement(request.body);
+    return res201(reply, "Statement imported", data);
   },
 
   updateTransaction: async (

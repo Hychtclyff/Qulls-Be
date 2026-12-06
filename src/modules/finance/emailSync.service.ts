@@ -371,6 +371,14 @@ export const emailSyncService = {
         }
 
         const lower = `${item.subject} ${item.snippet}`.toLowerCase();
+        const isMerchantPayment =
+          /\b(warung|rumah makan|resto|restoran|cafe|kafe|kopi|coffee|bakso|mie|nasi|ayam|soto|sate|gofood|grabfood|shopeefood|qris|merchant|indomaret|alfamart|supermarket|minimarket|toko|laundry|parkir|bensin|spbu|pertamina)\b/i.test(
+            lower,
+          ) &&
+          !/\b(topup|top up|isi saldo|pindah saldo|rekening sendiri)\b/i.test(
+            lower,
+          );
+
         const matchedAccounts = ownedAccounts.filter((acc) => {
           const cleanNum = (acc.accountNumber ?? "").replace(/\D/g, "");
           const tokens = [
@@ -379,13 +387,24 @@ export const emailSyncService = {
             ...(cleanNum.length >= 4 ? [cleanNum, cleanNum.slice(-4)] : []),
             ...acc.aliases.map((a) => a.toLowerCase()),
           ];
-          return tokens.some((tok) => tok.length >= 2 && lower.includes(tok));
+          return tokens.some((tok) => {
+            const clean = tok.trim();
+            if (clean.length < 2) return false;
+            const re = new RegExp(
+              `(?:^|[^a-z0-9])${clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^a-z0-9])`,
+              "i",
+            );
+            return re.test(lower);
+          });
         });
 
         const fallbackSource = matchedAccounts[0] ?? null;
         const fallbackDest =
-          matchedAccounts.length >= 2 ? matchedAccounts[1] : null;
+          !isMerchantPayment && matchedAccounts.length >= 2
+            ? matchedAccounts[1]
+            : null;
         const isTransferHint =
+          !isMerchantPayment &&
           /\b(transfer|topup|top up|isi saldo|berhasil kirim)\b/.test(lower) &&
           Boolean(fallbackDest);
         const isIncomeHint =
