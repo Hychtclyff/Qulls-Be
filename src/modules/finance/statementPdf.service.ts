@@ -75,11 +75,29 @@ function parseMonetaryToken(token: string): number {
 function matchOwnedAccountInLine(
   line: string,
   accounts: OwnedAccountLite[],
+  sourceLabel?: "gopay" | "bsi" | "bank" | "other",
 ): OwnedAccountLite | null {
   const lower = line.toLowerCase();
   const digitsOnly = line.replace(/\D/g, "");
 
-  for (const acc of accounts) {
+  const scopedAccounts =
+    sourceLabel === "bsi"
+      ? accounts.filter(
+          (a) =>
+            a.provider.toLowerCase().includes("bsi") ||
+            a.name.toLowerCase().includes("bsi"),
+        )
+      : sourceLabel === "gopay"
+        ? accounts.filter(
+            (a) =>
+              a.provider.toLowerCase().includes("gopay") ||
+              a.name.toLowerCase().includes("gopay"),
+          )
+        : accounts;
+  const candidates = scopedAccounts.length > 0 ? scopedAccounts : accounts;
+
+  // Pass 1: match by account number (full or masked last-4) before name matching
+  for (const acc of candidates) {
     const cleanNum = (acc.accountNumber ?? "").replace(/\D/g, "");
     if (cleanNum.length >= 4) {
       const last4 = cleanNum.slice(-4);
@@ -92,6 +110,10 @@ function matchOwnedAccountInLine(
         return acc;
       }
     }
+  }
+
+  // Pass 2: match by specific account name
+  for (const acc of candidates) {
     const nameLower = acc.name.trim().toLowerCase();
     if (nameLower.length >= 4 && lower.includes(nameLower)) {
       return acc;
@@ -125,7 +147,11 @@ function parsePdfLinesHeuristic(
   }[] = [];
 
   for (const line of lines) {
-    const detectedAcc = matchOwnedAccountInLine(line, ownedAccounts);
+    const detectedAcc = matchOwnedAccountInLine(
+      line,
+      ownedAccounts,
+      sourceLabel,
+    );
     if (detectedAcc && !dateLineStart.test(line)) {
       currentAccount = detectedAcc;
     }
@@ -227,7 +253,7 @@ function parsePdfLinesHeuristic(
         cleanedBody,
       );
     const externalRef = refMatch
-      ? `${sourceLabel}:${refMatch[1]!.toUpperCase()}`
+      ? `${sourceLabel}:${refMatch[1]!.toUpperCase()}:${isCredit ? "in" : "out"}:${amount}`
       : null;
 
     if (description.length >= 2 && amount >= 100) {
