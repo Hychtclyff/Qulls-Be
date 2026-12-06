@@ -623,7 +623,7 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
       let destAcc = accounts.find((a) => a.id === item.destAccountId) ?? null;
 
       if (!sourceAcc && matched.length >= 1) {
-        sourceAcc = matched[0];
+        sourceAcc = matched[0] ?? null;
       }
       if (!destAcc) {
         const otherMatch = matched.find((m) => m.id !== sourceAcc?.id);
