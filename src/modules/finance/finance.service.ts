@@ -818,6 +818,25 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
 
       const sourceAcc =
         accounts.find((a) => a.id === item.sourceAccountId) ?? null;
+      const currentDestAcc =
+        accounts.find((a) => a.id === item.destAccountId) ?? null;
+      const isBankToBankTransfer =
+        sourceAcc !== null &&
+        currentDestAcc !== null &&
+        sourceAcc.id !== currentDestAcc.id &&
+        sourceAcc.type !== "ewallet" &&
+        currentDestAcc.type !== "ewallet";
+
+      // Preserve valid bank-to-bank transfers (paired by same-FT-ref or manual) whose descriptions don't mention account nicknames
+      if (
+        isBankToBankTransfer &&
+        !isNonTransfer &&
+        !isTopupAdminFee &&
+        !isMerchantPayment
+      ) {
+        continue;
+      }
+
       const matched = findMatchingDestinationAccounts(descLower);
       const validDest = matched.find((m) => m.id !== sourceAcc?.id) ?? null;
       const sameAccountBroken =
