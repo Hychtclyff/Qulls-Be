@@ -157,7 +157,7 @@ function parsePdfLinesHeuristic(
   const rows: ParsedPdfStatementRow[] = [];
   // Match formatted currency amounts including 0.00 / 0,00 so 3-column [Debit, Kredit, Saldo] rows are parsed positionally.
   const moneyRegex =
-    /(?:(?:rp|idr)\.?\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})?|\d+(?:[.,]\d{2}))|\b(\d{1,3}(?:,\d{3})+\.\d{2}|\d{1,3}(?:\.\d{3})+,\d{2}|\d{1,3}(?:[.,]\d{3})+|0[.,]00)\b)/gi;
+    /(?:(?:rp|idr)\.?\s*(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})?|\d+(?:[.,]\d{2}))|(?<![\d.,])(\d{1,3}(?:,\d{3})+\.\d{2}|\d{1,3}(?:\.\d{3})+,\d{2}|\d{1,3}[.,]\d{2}|\d{1,3}(?:[.,]\d{3})+)(?![\d.,]))/gi;
 
   for (const entry of grouped) {
     const cleanedBody = entry.body
