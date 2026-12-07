@@ -262,7 +262,12 @@ export const financeService = {
       }),
     ]);
 
-    const totalBalance = accounts.reduce((sum, a) => sum + a.balance, 0);
+    const excludedAccountIds = new Set(
+      accounts.filter((a) => !a.includeInAnalytics).map((a) => a.id),
+    );
+    const totalBalance = accounts
+      .filter((a) => a.includeInAnalytics)
+      .reduce((sum, a) => sum + a.balance, 0);
 
     let totalIncome = 0;
     let totalExpense = 0;
@@ -280,12 +285,23 @@ export const financeService = {
         tx.type === "transfer" ||
         tx.pillar === "neutral"
       ) {
-        totalInternalTransfer += tx.amount;
+        const touchesExcluded =
+          (tx.sourceAccountId && excludedAccountIds.has(tx.sourceAccountId)) ||
+          (tx.destAccountId && excludedAccountIds.has(tx.destAccountId));
+        if (!touchesExcluded) {
+          totalInternalTransfer += tx.amount;
+        }
         continue;
       }
       if (tx.type === "income") {
+        if (tx.destAccountId && excludedAccountIds.has(tx.destAccountId)) {
+          continue;
+        }
         totalIncome += tx.amount;
       } else {
+        if (tx.sourceAccountId && excludedAccountIds.has(tx.sourceAccountId)) {
+          continue;
+        }
         totalExpense += tx.amount;
         if (tx.pillar in pillars) {
           pillars[tx.pillar] = (pillars[tx.pillar] ?? 0) + tx.amount;
@@ -325,6 +341,7 @@ export const financeService = {
         aliases: autoAliases,
         balance: payload.balance,
         isDefault: payload.isDefault,
+        includeInAnalytics: payload.includeInAnalytics ?? true,
       },
     });
   },

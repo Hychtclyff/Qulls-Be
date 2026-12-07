@@ -232,8 +232,9 @@ model FinanceAccount {
   provider      String
   accountNumber String?              @map("account_number")
   aliases       String[]             @default([])
-  balance       Float                @default(0)
-  isDefault     Boolean              @default(false) @map("is_default")
+  balance            Float                @default(0)
+  isDefault          Boolean              @default(false) @map("is_default")
+  includeInAnalytics Boolean              @default(true) @map("include_in_analytics")
   createdAt     DateTime             @default(now()) @map("created_at")
   updatedAt     DateTime             @updatedAt @map("updated_at")
   outgoingTxs   FinanceTransaction[] @relation("SourceAccount")

@@ -12,6 +12,7 @@ export const createAccountBodySchema = z.object({
   aliases: z.array(z.string().trim().min(1)).default([]),
   balance: z.number().default(0),
   isDefault: z.boolean().default(false),
+  includeInAnalytics: z.boolean().default(true),
 });
 
 export type CreateAccountBody = z.infer<typeof createAccountBodySchema>;
