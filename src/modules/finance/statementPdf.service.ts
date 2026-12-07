@@ -207,17 +207,17 @@ function parsePdfLinesHeuristic(
     if (sourceLabel !== "gopay" && allAmounts.length >= 3) {
       const debit = allAmounts[allAmounts.length - 3]!;
       const credit = allAmounts[allAmounts.length - 2]!;
-      if (debit >= 100 && credit === 0) {
+      if (debit >= 1 && credit === 0) {
         amount = debit;
         detectedType = "expense";
-      } else if (credit >= 100 && debit === 0) {
+      } else if (credit >= 1 && debit === 0) {
         amount = credit;
         detectedType = "income";
       }
     }
 
-    if (amount < 100) {
-      const nonZero = allAmounts.filter((n) => n >= 100);
+    if (amount < 1) {
+      const nonZero = allAmounts.filter((n) => n >= 1);
       if (nonZero.length === 0) continue;
       // GoPay reports end with [Jumlah] (no Saldo column); bank statements end with [Amount, Saldo]
       amount =
@@ -256,7 +256,7 @@ function parsePdfLinesHeuristic(
       ? `${sourceLabel}:${refMatch[1]!.toUpperCase()}:${isCredit ? "in" : "out"}:${amount}`
       : null;
 
-    if (description.length >= 2 && amount >= 100) {
+    if (description.length >= 2 && amount >= 1) {
       rows.push({
         date: entry.date,
         description,
