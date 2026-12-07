@@ -125,11 +125,26 @@ function detectEwalletProviderByKeyword(descLower: string): string | null {
 function isForeignEwalletPhoneTopup(
   descLower: string,
   targetAcc: { type: string; accountNumber: string | null },
+  allAccounts: { type: string; accountNumber: string | null }[] = [],
 ): boolean {
   if (targetAcc.type !== "ewallet") return false;
-  const ownDigits = (targetAcc.accountNumber ?? "").replace(/\D/g, "");
-  const ownCore = ownDigits.replace(/^(?:62|0)/, "");
-  if (ownCore.length < 8) return false;
+  const toCore = (raw: string | null | undefined) =>
+    (raw ?? "").replace(/\D/g, "").replace(/^(?:62|0)/, "");
+
+  const targetCore = toCore(targetAcc.accountNumber);
+  const ownCores =
+    targetCore.length >= 8
+      ? [targetCore]
+      : Array.from(
+          new Set(
+            allAccounts
+              .filter((a) => a.type === "ewallet")
+              .map((a) => toCore(a.accountNumber))
+              .filter((c) => c.length >= 8),
+          ),
+        );
+
+  if (ownCores.length === 0) return false;
 
   const phoneMatches = [
     ...descLower.matchAll(
@@ -138,7 +153,7 @@ function isForeignEwalletPhoneTopup(
   ].map((m) => m[1]!);
 
   if (phoneMatches.length === 0) return false;
-  return !phoneMatches.some((p) => p.endsWith(ownCore));
+  return !phoneMatches.some((p) => ownCores.some((core) => p.endsWith(core)));
 }
 
 function getStrictDestinationTokens(acc: {
@@ -419,7 +434,7 @@ export const financeService = {
                 acc.type === "ewallet" &&
                 (acc.provider.toLowerCase().includes(ewalletKeyword) ||
                   acc.name.toLowerCase().includes(ewalletKeyword)) &&
-                !isForeignEwalletPhoneTopup(lowerDesc, acc),
+                !isForeignEwalletPhoneTopup(lowerDesc, acc, allAccounts),
             )
           : undefined;
       const matchedDest =
@@ -776,7 +791,7 @@ Return JSON: {"type":"income"|"expense"|"transfer","pillar":"survival"|"optional
               acc.name.toLowerCase().includes(ewalletKeyword)),
         );
         if (keywordMatch) {
-          return isForeignEwalletPhoneTopup(descLower, keywordMatch)
+          return isForeignEwalletPhoneTopup(descLower, keywordMatch, accounts)
             ? []
             : [keywordMatch];
         }
