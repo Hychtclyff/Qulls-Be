@@ -87,7 +87,7 @@ const MERCHANT_OR_FOOD_GUARD_REGEX =
   /\b(warung|rumah makan|resto|restoran|cafe|kafe|kopi|coffee|bakso|mie|nasi|ayam|soto|sate|gofood|grabfood|shopeefood|qris|merchant|indomaret|alfamart|supermarket|minimarket|toko|laundry|parkir|bensin|spbu|pertamina)\b/i;
 
 const NON_TRANSFER_GUARD_REGEX =
-  /\b(biaya|admin|administrasi|notifikasi sms|purchase|pembelian|pembayaran pokok|sewa musy|angsuran|cicilan|multiposting|uang saku|gaji|salary|tarik tunai)\b|\.fee\d+/i;
+  /\b(biaya|admin|administrasi|notifikasi sms|purchase|pembelian|pembayaran pokok|sewa musy|angsuran|cicilan|multiposting|uang saku|gaji|salary|tarik tunai|emoney|e-money|flazz|brizzi|tapcash)\b|\.fee\d+/i;
 
 function stripSourceTagPrefix(text: string): string {
   return text.replace(/^\[[^\]]+\]\s*/g, "").trim();
